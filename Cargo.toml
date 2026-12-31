@@ -1,0 +1,75 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/rv-domain",
+    "crates/rv-logging",
+    "crates/rv-i18n",
+    "crates/rv-codecs",
+    "crates/rv-store",
+    "crates/rv-platform",
+    "crates/rv-render-wgpu",
+    "crates/rv-app",
+    "crates/rv-ui-rune",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.82"
+license = "MIT"
+repository = "https://github.com/srad/RocketViewer"
+authors = ["srad"]
+
+[workspace.dependencies]
+rv-domain = { path = "crates/rv-domain" }
+rv-logging = { path = "crates/rv-logging" }
+rv-i18n = { path = "crates/rv-i18n" }
+rv-codecs = { path = "crates/rv-codecs" }
+rv-store = { path = "crates/rv-store" }
+rv-platform = { path = "crates/rv-platform" }
+rv-render-wgpu = { path = "crates/rv-render-wgpu" }
+rv-app = { path = "crates/rv-app" }
+
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "registry"] }
+tracing-appender = "0.2"
+tracing-log = "0.2"
+fluent-bundle = "0.16"
+unic-langid = "0.9"
+sys-locale = "0.3"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff", "tga", "qoi", "ico", "hdr", "pnm"] }
+fast_image_resize = "6"
+kamadak-exif = "0.6"
+rusqlite = { version = "0.32", features = ["bundled"] }
+rayon = "1.10"
+crossbeam-channel = "0.5"
+bytemuck = { version = "1.21", features = ["derive"] }
+trash = "5"
+notify = "7"
+rfd = "0.15"
+arboard = "3"
+clap = { version = "4", features = ["derive"] }
+tempfile = "3"
+
+[workspace.lints.rust]
+unsafe_code = "warn"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "allow", priority = -1 }
+unwrap_used = "allow"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+opt-level = 3
+
+[profile.perf]
+inherits = "release"
+debug = true
+strip = "none"

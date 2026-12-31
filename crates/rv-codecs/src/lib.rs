@@ -1,0 +1,1155 @@
+pub mod atomic_io;
+pub mod color;
+pub mod editor;
+pub mod exif_meta;
+pub mod extended;
+pub mod histogram;
+pub mod thumbnail;
+pub mod video;
+
+use crate::color::{convert_rgba_to_srgb_in_place, detect_color_space};
+use crate::exif_meta::{apply_exif_orientation, parse_exif, parse_exif_raw};
+use image::codecs::bmp::BmpEncoder;
+use image::codecs::gif::{GifDecoder, GifEncoder};
+use image::codecs::jpeg::JpegEncoder;
+use image::codecs::png::{PngDecoder, PngEncoder};
+use image::codecs::pnm::PnmEncoder;
+use image::codecs::qoi::QoiEncoder;
+use image::codecs::tga::TgaEncoder;
+use image::codecs::tiff::TiffEncoder;
+use image::codecs::webp::{WebPDecoder, WebPEncoder};
+use image::{
+    AnimationDecoder, ColorType, DynamicImage, ExtendedColorType, ImageDecoder,
+    ImageEncoder as ImageCrateEncoder, ImageFormat, ImageReader,
+};
+use rv_domain::{
+    AnimationFrame, AppError, ColorSpaceKind, DecodedImage, DomainResult, EncodeOptions,
+    ImageEncoder, ImageFormatKind, MediaContent, MediaDecoder, MediaMetadata, VideoDecoder,
+};
+use std::fs;
+use std::io::Cursor;
+use std::path::Path;
+use std::sync::Arc;
+
+pub use atomic_io::{suggest_copy_path, validate_overwrite_target, write_atomic};
+pub use color::{
+    convert_rgba_to_srgb_in_place as normalize_color_space,
+    detect_color_space as detect_icc_color_space,
+};
+pub use editor::{
+    bake_edits, crop_rgba, flip_horizontal, flip_vertical, resize_rgba_simd, rotate_ccw, rotate_cw,
+};
+pub use extended::{EmbeddedRawPreviewDecoder, SimpleSvgDecoder};
+pub use histogram::compute_histogram_rgba;
+pub use thumbnail::generate_thumbnail;
+pub use video::{
+    nv12_to_rgba8, parse_ffprobe_output, yuv420p_to_rgba8, FfmpegCliVideoDecoder,
+    SyntheticTestVideoDecoder,
+};
+
+const MAX_ANIMATION_TOTAL_BYTES: usize = 256 * 1024 * 1024;
+
+fn collect_bounded_animation_frames<'a>(
+    frames_iter: image::Frames<'a>,
+    color_space: ColorSpaceKind,
+) -> Option<Vec<AnimationFrame>> {
+    let mut anim_frames = Vec::new();
+    let mut total_bytes = 0usize;
+    for frame_res in frames_iter {
+        let frame = frame_res.ok()?;
+        let (num, den) = frame.delay().numer_denom_ms();
+        let delay_ms = (num / den.max(1)).max(10);
+        let buf = frame.into_buffer();
+        let (width, height) = (buf.width(), buf.height());
+        let mut rgba = buf.into_raw();
+        total_bytes = total_bytes.saturating_add(rgba.len());
+        if total_bytes > MAX_ANIMATION_TOTAL_BYTES {
+            break;
+        }
+        convert_rgba_to_srgb_in_place(&mut rgba, color_space);
+        anim_frames.push(AnimationFrame {
+            width,
+            height,
+            rgba,
+            delay_ms,
+        });
+    }
+    if anim_frames.len() <= 1 {
+        return None;
+    }
+    Some(anim_frames)
+}
+
+fn try_decode_animated(
+    format: ImageFormatKind,
+    bytes: &[u8],
+) -> Option<(Vec<AnimationFrame>, ColorSpaceKind)> {
+    match format {
+        ImageFormatKind::Gif => {
+            let mut decoder = GifDecoder::new(Cursor::new(bytes)).ok()?;
+            let color_space = decoder
+                .icc_profile()
+                .ok()
+                .flatten()
+                .as_deref()
+                .map(detect_color_space)
+                .unwrap_or(ColorSpaceKind::Srgb);
+            let frames = collect_bounded_animation_frames(decoder.into_frames(), color_space)?;
+            Some((frames, color_space))
+        }
+        ImageFormatKind::WebP => {
+            let mut decoder = WebPDecoder::new(Cursor::new(bytes)).ok()?;
+            if !decoder.has_animation() {
+                return None;
+            }
+            let color_space = decoder
+                .icc_profile()
+                .ok()
+                .flatten()
+                .as_deref()
+                .map(detect_color_space)
+                .unwrap_or(ColorSpaceKind::Srgb);
+            let frames = collect_bounded_animation_frames(decoder.into_frames(), color_space)?;
+            Some((frames, color_space))
+        }
+        ImageFormatKind::Png => {
+            let mut decoder = PngDecoder::new(Cursor::new(bytes)).ok()?;
+            if !decoder.is_apng().unwrap_or(false) {
+                return None;
+            }
+            let color_space = decoder
+                .icc_profile()
+                .ok()
+                .flatten()
+                .as_deref()
+                .map(detect_color_space)
+                .unwrap_or(ColorSpaceKind::Srgb);
+            let apng = decoder.apng().ok()?;
+            let frames = collect_bounded_animation_frames(apng.into_frames(), color_space)?;
+            Some((frames, color_space))
+        }
+        _ => None,
+    }
+}
+
+fn channel_bit_depth(color_type: ColorType) -> u8 {
+    let channels = u16::from(color_type.channel_count()).max(1);
+    (color_type.bits_per_pixel() / channels).max(8) as u8
+}
+
+fn rgba_to_rgb_packed(rgba: &[u8]) -> Vec<u8> {
+    let mut rgb = Vec::with_capacity((rgba.len() / 4) * 3);
+    for px in rgba.chunks_exact(4) {
+        rgb.extend_from_slice(&px[..3]);
+    }
+    rgb
+}
+
+#[derive(Debug, Default)]
+pub struct StandardImageDecoder;
+
+impl MediaDecoder for StandardImageDecoder {
+    fn name(&self) -> &'static str {
+        "standard-image-decoder"
+    }
+
+    fn can_decode(&self, ext_hint: Option<&str>, header_bytes: &[u8]) -> bool {
+        if ext_hint
+            .map(ImageFormatKind::from_extension)
+            .is_some_and(|fmt| {
+                matches!(
+                    fmt,
+                    ImageFormatKind::Svg | ImageFormatKind::Raw | ImageFormatKind::Video
+                )
+            })
+        {
+            return false;
+        }
+        if image::guess_format(header_bytes).is_ok() {
+            return true;
+        }
+        ext_hint
+            .map(ImageFormatKind::from_extension)
+            .is_some_and(|fmt| {
+                !matches!(
+                    fmt,
+                    ImageFormatKind::Unknown
+                        | ImageFormatKind::Svg
+                        | ImageFormatKind::Heic
+                        | ImageFormatKind::Avif
+                        | ImageFormatKind::Jxl
+                        | ImageFormatKind::Raw
+                        | ImageFormatKind::Video
+                )
+            })
+    }
+
+    fn decode(&self, path: &Path, bytes: &[u8]) -> DomainResult<MediaContent> {
+        let _span =
+            tracing::debug_span!("decode_image", path = %path.display(), bytes = bytes.len())
+                .entered();
+        let format = detect_format(path, bytes);
+        let mut exif = parse_exif(bytes);
+        let fs_meta = fs::metadata(path).ok();
+        let modified_timestamp_iso = fs_meta
+            .as_ref()
+            .and_then(|m| m.modified().ok())
+            .and_then(MediaMetadata::format_system_time_utc);
+        let is_read_only = fs_meta
+            .as_ref()
+            .map(|m| m.permissions().readonly())
+            .unwrap_or(false);
+
+        if let Some((anim_frames, color_space)) = try_decode_animated(format, bytes) {
+            let (w, h) = (anim_frames[0].width, anim_frames[0].height);
+            let metadata = MediaMetadata {
+                path: path.to_path_buf(),
+                file_size_bytes: bytes.len() as u64,
+                width: w,
+                height: h,
+                format,
+                bit_depth: 8,
+                color_space,
+                exif,
+                modified_timestamp_iso,
+                is_animated: true,
+                frame_count: anim_frames.len(),
+                is_read_only,
+            };
+            return Ok(MediaContent::Animated {
+                frames: anim_frames,
+                metadata,
+            });
+        }
+
+        let mut reader = ImageReader::new(Cursor::new(bytes))
+            .with_guessed_format()
+            .map_err(|e| AppError::DecodeFailed {
+                path: path.to_path_buf(),
+                reason: e.to_string(),
+            })?;
+        if let Some(ext_fmt) = reader
+            .format()
+            .is_none()
+            .then(|| to_decode_image_format(format))
+            .flatten()
+        {
+            reader.set_format(ext_fmt);
+        }
+
+        let mut decoder = reader.into_decoder().map_err(|e| AppError::DecodeFailed {
+            path: path.to_path_buf(),
+            reason: e.to_string(),
+        })?;
+        let bit_depth = channel_bit_depth(decoder.color_type());
+        let color_space = decoder
+            .icc_profile()
+            .ok()
+            .flatten()
+            .as_deref()
+            .map(detect_color_space)
+            .unwrap_or(ColorSpaceKind::Srgb);
+        if exif == rv_domain::ExifInfo::default() {
+            if let Ok(Some(raw_exif)) = decoder.exif_metadata() {
+                exif = parse_exif_raw(&raw_exif);
+            }
+        }
+
+        let dyn_img = DynamicImage::from_decoder(decoder).map_err(|e| AppError::DecodeFailed {
+            path: path.to_path_buf(),
+            reason: e.to_string(),
+        })?;
+
+        let raw_rgba = dyn_img.to_rgba8();
+        let (width, height, mut rgba) = apply_exif_orientation(
+            raw_rgba.width(),
+            raw_rgba.height(),
+            raw_rgba.as_raw(),
+            exif.orientation,
+        );
+        convert_rgba_to_srgb_in_place(&mut rgba, color_space);
+
+        let metadata = MediaMetadata {
+            path: path.to_path_buf(),
+            file_size_bytes: bytes.len() as u64,
+            width,
+            height,
+            format,
+            bit_depth,
+            color_space,
+            exif,
+            modified_timestamp_iso,
+            is_animated: false,
+            frame_count: 1,
+            is_read_only,
+        };
+
+        Ok(MediaContent::Still(DecodedImage {
+            width,
+            height,
+            rgba,
+            metadata,
+        }))
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct StandardImageEncoder;
+
+impl ImageEncoder for StandardImageEncoder {
+    fn can_encode(&self, format: ImageFormatKind) -> bool {
+        format.is_encodable_in_place()
+    }
+
+    fn encode(&self, image: &DecodedImage, options: EncodeOptions) -> DomainResult<Vec<u8>> {
+        let _span = tracing::debug_span!(
+            "encode_image",
+            format = options.format.display_name(),
+            width = image.width,
+            height = image.height
+        )
+        .entered();
+
+        if !self.can_encode(options.format) {
+            return Err(AppError::FormatNotEncodable(
+                options.format.display_name().to_string(),
+            ));
+        }
+
+        let expected = (image.width as usize)
+            .checked_mul(image.height as usize)
+            .and_then(|n| n.checked_mul(4));
+        if image.width == 0 || image.height == 0 || expected.is_none_or(|n| image.rgba.len() != n) {
+            return Err(AppError::EncodeFailed {
+                format: options.format.display_name().to_string(),
+                reason: "pixel buffer length does not match dimensions".to_string(),
+            });
+        }
+
+        let mut out = Vec::new();
+        let map_err = |fmt: &str, e: image::ImageError| AppError::EncodeFailed {
+            format: fmt.to_string(),
+            reason: e.to_string(),
+        };
+
+        match options.format {
+            ImageFormatKind::Png => {
+                PngEncoder::new(&mut out)
+                    .write_image(
+                        &image.rgba,
+                        image.width,
+                        image.height,
+                        ExtendedColorType::Rgba8,
+                    )
+                    .map_err(|e| map_err("PNG", e))?;
+            }
+            ImageFormatKind::Jpeg => {
+                let rgb = rgba_to_rgb_packed(&image.rgba);
+                JpegEncoder::new_with_quality(&mut out, options.quality.clamp(1, 100))
+                    .write_image(&rgb, image.width, image.height, ExtendedColorType::Rgb8)
+                    .map_err(|e| map_err("JPEG", e))?;
+            }
+            ImageFormatKind::WebP => {
+                WebPEncoder::new_lossless(&mut out)
+                    .write_image(
+                        &image.rgba,
+                        image.width,
+                        image.height,
+                        ExtendedColorType::Rgba8,
+                    )
+                    .map_err(|e| map_err("WebP", e))?;
+            }
+            ImageFormatKind::Gif => {
+                GifEncoder::new(&mut out)
+                    .write_image(
+                        &image.rgba,
+                        image.width,
+                        image.height,
+                        ExtendedColorType::Rgba8,
+                    )
+                    .map_err(|e| map_err("GIF", e))?;
+            }
+            ImageFormatKind::Bmp => {
+                BmpEncoder::new(&mut out)
+                    .write_image(
+                        &image.rgba,
+                        image.width,
+                        image.height,
+                        ExtendedColorType::Rgba8,
+                    )
+                    .map_err(|e| map_err("BMP", e))?;
+            }
+            ImageFormatKind::Tiff => {
+                TiffEncoder::new(Cursor::new(&mut out))
+                    .write_image(
+                        &image.rgba,
+                        image.width,
+                        image.height,
+                        ExtendedColorType::Rgba8,
+                    )
+                    .map_err(|e| map_err("TIFF", e))?;
+            }
+            ImageFormatKind::Tga => {
+                TgaEncoder::new(&mut out)
+                    .write_image(
+                        &image.rgba,
+                        image.width,
+                        image.height,
+                        ExtendedColorType::Rgba8,
+                    )
+                    .map_err(|e| map_err("TGA", e))?;
+            }
+            ImageFormatKind::Qoi => {
+                QoiEncoder::new(&mut out)
+                    .write_image(
+                        &image.rgba,
+                        image.width,
+                        image.height,
+                        ExtendedColorType::Rgba8,
+                    )
+                    .map_err(|e| map_err("QOI", e))?;
+            }
+            ImageFormatKind::Pnm => {
+                let rgb = rgba_to_rgb_packed(&image.rgba);
+                PnmEncoder::new(&mut out)
+                    .write_image(&rgb, image.width, image.height, ExtendedColorType::Rgb8)
+                    .map_err(|e| map_err("PNM", e))?;
+            }
+            other => {
+                return Err(AppError::FormatNotEncodable(
+                    other.display_name().to_string(),
+                ));
+            }
+        }
+
+        Ok(out)
+    }
+}
+
+#[derive(Default)]
+pub struct CodecRegistry {
+    decoders: Vec<Arc<dyn MediaDecoder>>,
+    encoders: Vec<Arc<dyn ImageEncoder>>,
+    video_decoders: Vec<Arc<dyn VideoDecoder>>,
+}
+
+impl std::fmt::Debug for CodecRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CodecRegistry")
+            .field("decoder_count", &self.decoders.len())
+            .field("encoder_count", &self.encoders.len())
+            .field("video_decoder_count", &self.video_decoders.len())
+            .finish()
+    }
+}
+
+impl CodecRegistry {
+    pub fn with_defaults() -> Self {
+        let mut reg = Self::default();
+        reg.register_decoder(Arc::new(SimpleSvgDecoder));
+        reg.register_decoder(Arc::new(EmbeddedRawPreviewDecoder));
+        reg.register_decoder(Arc::new(StandardImageDecoder));
+        reg.register_encoder(Arc::new(StandardImageEncoder));
+        reg.register_video_decoder(Arc::new(FfmpegCliVideoDecoder::new()));
+        reg
+    }
+
+    pub fn register_decoder(&mut self, decoder: Arc<dyn MediaDecoder>) {
+        self.decoders.push(decoder);
+    }
+
+    pub fn register_encoder(&mut self, encoder: Arc<dyn ImageEncoder>) {
+        self.encoders.push(encoder);
+    }
+
+    pub fn register_video_decoder(&mut self, decoder: Arc<dyn VideoDecoder>) {
+        self.video_decoders.insert(0, decoder);
+    }
+
+    pub fn decode_bytes(&self, path: &Path, bytes: &[u8]) -> DomainResult<MediaContent> {
+        let ext = path.extension().and_then(|e| e.to_str());
+        let header = &bytes[..bytes.len().min(64)];
+        for dec in &self.decoders {
+            if dec.can_decode(ext, header) {
+                return dec.decode(path, bytes);
+            }
+        }
+        Err(AppError::UnsupportedFormat(
+            ext.unwrap_or("unknown").to_string(),
+        ))
+    }
+
+    pub fn decode_file(&self, path: &Path) -> DomainResult<MediaContent> {
+        if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| ImageFormatKind::from_extension(e).is_video())
+        {
+            if !path.exists() {
+                return Err(AppError::FileNotFound(path.to_path_buf()));
+            }
+            return self.decode_video_file(path);
+        }
+        let bytes = fs::read(path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                AppError::FileNotFound(path.to_path_buf())
+            } else {
+                AppError::Io {
+                    path: path.to_path_buf(),
+                    reason: e.to_string(),
+                }
+            }
+        })?;
+        self.decode_bytes(path, &bytes)
+    }
+
+    pub fn decode_video_file(&self, path: &Path) -> DomainResult<MediaContent> {
+        let fs_meta = fs::metadata(path).ok();
+        let file_size_bytes = fs_meta.as_ref().map_or(0, fs::Metadata::len);
+        let modified_timestamp_iso = fs_meta
+            .as_ref()
+            .and_then(|m| m.modified().ok())
+            .and_then(MediaMetadata::format_system_time_utc);
+
+        for vdec in &self.video_decoders {
+            if vdec.can_decode_video(path) {
+                let track = vdec.probe(path)?;
+                let poster_frame = vdec.decode_frame_at(path, 0).ok().map(|yuv| {
+                    let rgba = yuv420p_to_rgba8(&yuv);
+                    Box::new(DecodedImage {
+                        width: yuv.width,
+                        height: yuv.height,
+                        rgba,
+                        metadata: MediaMetadata {
+                            path: path.to_path_buf(),
+                            file_size_bytes,
+                            width: yuv.width,
+                            height: yuv.height,
+                            format: ImageFormatKind::Video,
+                            bit_depth: 8,
+                            color_space: ColorSpaceKind::Srgb,
+                            exif: rv_domain::ExifInfo::default(),
+                            modified_timestamp_iso: modified_timestamp_iso.clone(),
+                            is_animated: true,
+                            frame_count: track.frame_count as usize,
+                            is_read_only: true,
+                        },
+                    })
+                });
+                let metadata = MediaMetadata {
+                    path: path.to_path_buf(),
+                    file_size_bytes,
+                    width: track.width,
+                    height: track.height,
+                    format: ImageFormatKind::Video,
+                    bit_depth: 8,
+                    color_space: ColorSpaceKind::Srgb,
+                    exif: rv_domain::ExifInfo::default(),
+                    modified_timestamp_iso,
+                    is_animated: true,
+                    frame_count: track.frame_count as usize,
+                    is_read_only: true,
+                };
+                return Ok(MediaContent::Video {
+                    track,
+                    poster_frame,
+                    metadata,
+                });
+            }
+        }
+        Err(AppError::UnsupportedFormat("video".into()))
+    }
+
+    pub fn decode_video_frame_rgba(
+        &self,
+        path: &Path,
+        timestamp_ms: u64,
+    ) -> DomainResult<DecodedImage> {
+        for vdec in &self.video_decoders {
+            if vdec.can_decode_video(path) {
+                let frame = vdec.decode_frame_at(path, timestamp_ms)?;
+                let rgba = yuv420p_to_rgba8(&frame);
+                return Ok(DecodedImage {
+                    width: frame.width,
+                    height: frame.height,
+                    rgba,
+                    metadata: MediaMetadata {
+                        path: path.to_path_buf(),
+                        file_size_bytes: 0,
+                        width: frame.width,
+                        height: frame.height,
+                        format: ImageFormatKind::Video,
+                        bit_depth: 8,
+                        color_space: ColorSpaceKind::Srgb,
+                        exif: rv_domain::ExifInfo::default(),
+                        modified_timestamp_iso: None,
+                        is_animated: true,
+                        frame_count: 1,
+                        is_read_only: true,
+                    },
+                });
+            }
+        }
+        Err(AppError::UnsupportedFormat("video".into()))
+    }
+
+    pub fn encode(&self, image: &DecodedImage, options: EncodeOptions) -> DomainResult<Vec<u8>> {
+        for enc in &self.encoders {
+            if enc.can_encode(options.format) {
+                return enc.encode(image, options);
+            }
+        }
+        Err(AppError::FormatNotEncodable(
+            options.format.display_name().to_string(),
+        ))
+    }
+
+    pub fn save_edited_image(
+        &self,
+        source: &DecodedImage,
+        stack: &rv_domain::EditStack,
+        target_path: &Path,
+        overwrite_guard: bool,
+        quality: u8,
+    ) -> DomainResult<DecodedImage> {
+        let format = target_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(ImageFormatKind::from_extension)
+            .filter(|f| *f != ImageFormatKind::Unknown)
+            .unwrap_or(source.metadata.format);
+
+        if overwrite_guard {
+            if source.metadata.is_animated {
+                return Err(AppError::FormatNotEncodable(format!(
+                    "Animated {}",
+                    format.display_name()
+                )));
+            }
+            validate_overwrite_target(target_path, format)?;
+        }
+
+        let effective_quality =
+            if format == ImageFormatKind::Jpeg && stack.is_lossless_jpeg_eligible() {
+                quality.max(95)
+            } else {
+                quality
+            };
+
+        let mut baked = bake_edits(source, stack)?;
+        let encoded = self.encode(
+            &baked,
+            EncodeOptions {
+                format,
+                quality: effective_quality,
+            },
+        )?;
+        write_atomic(target_path, &encoded)?;
+        baked.metadata.path = target_path.to_path_buf();
+        baked.metadata.format = format;
+        baked.metadata.file_size_bytes = encoded.len() as u64;
+        baked.metadata.is_animated = false;
+        baked.metadata.frame_count = 1;
+        baked.metadata.is_read_only = false;
+        Ok(baked)
+    }
+}
+
+fn detect_format(path: &Path, bytes: &[u8]) -> ImageFormatKind {
+    if let Ok(guessed) = image::guess_format(bytes) {
+        return match guessed {
+            ImageFormat::Png => ImageFormatKind::Png,
+            ImageFormat::Jpeg => ImageFormatKind::Jpeg,
+            ImageFormat::WebP => ImageFormatKind::WebP,
+            ImageFormat::Gif => ImageFormatKind::Gif,
+            ImageFormat::Bmp => ImageFormatKind::Bmp,
+            ImageFormat::Tiff => ImageFormatKind::Tiff,
+            ImageFormat::Tga => ImageFormatKind::Tga,
+            ImageFormat::Qoi => ImageFormatKind::Qoi,
+            ImageFormat::Ico => ImageFormatKind::Ico,
+            ImageFormat::Hdr => ImageFormatKind::Hdr,
+            ImageFormat::Pnm => ImageFormatKind::Pnm,
+            _ => ImageFormatKind::Unknown,
+        };
+    }
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(ImageFormatKind::from_extension)
+        .unwrap_or(ImageFormatKind::Unknown)
+}
+
+fn to_image_crate_format(kind: ImageFormatKind) -> Option<ImageFormat> {
+    match kind {
+        ImageFormatKind::Png => Some(ImageFormat::Png),
+        ImageFormatKind::Jpeg => Some(ImageFormat::Jpeg),
+        ImageFormatKind::WebP => Some(ImageFormat::WebP),
+        ImageFormatKind::Gif => Some(ImageFormat::Gif),
+        ImageFormatKind::Bmp => Some(ImageFormat::Bmp),
+        ImageFormatKind::Tiff => Some(ImageFormat::Tiff),
+        ImageFormatKind::Tga => Some(ImageFormat::Tga),
+        ImageFormatKind::Qoi => Some(ImageFormat::Qoi),
+        ImageFormatKind::Pnm => Some(ImageFormat::Pnm),
+        _ => None,
+    }
+}
+
+fn to_decode_image_format(kind: ImageFormatKind) -> Option<ImageFormat> {
+    match kind {
+        ImageFormatKind::Ico => Some(ImageFormat::Ico),
+        ImageFormatKind::Hdr => Some(ImageFormat::Hdr),
+        other => to_image_crate_format(other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{Delay, Frame, RgbaImage};
+    use rv_domain::{EditOp, EditStack, ExifInfo, ExifOrientation, NormalizedRect, VideoFrameYuv};
+    use std::path::PathBuf;
+    use tempfile::tempdir;
+
+    fn sample_image(w: u32, h: u32) -> DecodedImage {
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                rgba.extend_from_slice(&[
+                    ((x * 37) % 255) as u8,
+                    ((y * 53) % 255) as u8,
+                    (((x + y) * 19) % 255) as u8,
+                    255,
+                ]);
+            }
+        }
+        DecodedImage {
+            width: w,
+            height: h,
+            rgba,
+            metadata: MediaMetadata {
+                path: PathBuf::from("sample.png"),
+                file_size_bytes: (w * h * 4) as u64,
+                width: w,
+                height: h,
+                format: ImageFormatKind::Png,
+                bit_depth: 8,
+                color_space: ColorSpaceKind::Srgb,
+                exif: ExifInfo::default(),
+                modified_timestamp_iso: None,
+                is_animated: false,
+                frame_count: 1,
+                is_read_only: false,
+            },
+        }
+    }
+
+    #[test]
+    fn roundtrip_all_encodable_formats_and_animated_gif() {
+        let reg = CodecRegistry::with_defaults();
+        let img = sample_image(16, 12);
+        let formats = [
+            (ImageFormatKind::Png, "test.png"),
+            (ImageFormatKind::Jpeg, "test.jpg"),
+            (ImageFormatKind::WebP, "test.webp"),
+            (ImageFormatKind::Gif, "test.gif"),
+            (ImageFormatKind::Bmp, "test.bmp"),
+            (ImageFormatKind::Tiff, "test.tiff"),
+            (ImageFormatKind::Tga, "test.tga"),
+            (ImageFormatKind::Qoi, "test.qoi"),
+            (ImageFormatKind::Pnm, "test.ppm"),
+        ];
+        for (fmt, name) in formats {
+            let encoded = reg
+                .encode(
+                    &img,
+                    EncodeOptions {
+                        format: fmt,
+                        quality: 95,
+                    },
+                )
+                .unwrap();
+            let decoded = reg.decode_bytes(Path::new(name), &encoded).unwrap();
+            let primary = decoded.primary_image().unwrap();
+            assert_eq!((primary.width, primary.height), (16, 12));
+        }
+
+        let mut gif_bytes = Vec::new();
+        {
+            let mut enc = GifEncoder::new(&mut gif_bytes);
+            for idx in 0..3u8 {
+                let buf = RgbaImage::from_pixel(8, 8, image::Rgba([idx * 80, 10, 20, 255]));
+                enc.encode_frame(Frame::from_parts(
+                    buf,
+                    0,
+                    0,
+                    Delay::from_numer_denom_ms(100, 1),
+                ))
+                .unwrap();
+            }
+        }
+        let anim = reg.decode_bytes(Path::new("anim.gif"), &gif_bytes).unwrap();
+        assert!(matches!(anim, MediaContent::Animated { frames, .. } if frames.len() == 3));
+    }
+
+    #[test]
+    fn icc_color_management_histogram_thumbnails_svg_raw_and_video() {
+        assert_eq!(detect_color_space(b"Display P3"), ColorSpaceKind::DisplayP3);
+        // UTF-16BE ICC v4 mluc description ("Display P3")
+        let utf16be_p3: Vec<u8> = b"Display P3".iter().flat_map(|&b| [0u8, b]).collect();
+        assert_eq!(detect_color_space(&utf16be_p3), ColorSpaceKind::DisplayP3);
+
+        let mut lin = [128u8, 128, 128, 255];
+        convert_rgba_to_srgb_in_place(&mut lin, ColorSpaceKind::LinearRgb);
+        assert!(lin[0] > 180);
+
+        let img = sample_image(64, 32);
+        assert_eq!(compute_histogram_rgba(&img.rgba).total_pixels, 64 * 32);
+        let thumb = generate_thumbnail(&img, 32).unwrap();
+        assert_eq!((thumb.width, thumb.height), (32, 16));
+
+        let reg = CodecRegistry::with_defaults();
+        let svg = br##"<svg width="20" height="10"><rect x="0" y="0" width="20" height="10" fill="#ff0000"/><circle cx="10" cy="5" r="3" fill="#00ff00"/></svg>"##;
+        let svg_img = reg
+            .decode_bytes(Path::new("icon.svg"), svg)
+            .unwrap()
+            .primary_image()
+            .unwrap();
+        assert_eq!(svg_img.pixel_at(10, 5), Some([0, 255, 0, 255]));
+
+        // SVG z-order, attribute boundaries (stroke-width != width), and viewBox scaling
+        let svg2 = br##"<svg viewBox='0 0 10 10'><circle cx='5' cy='5' r='5' fill='#0f0'/><rect stroke-width='99' x='0' y='0' width='10' height='10' fill='#0000ff'/></svg>"##;
+        let svg2_img = reg
+            .decode_bytes(Path::new("layered.svg"), svg2)
+            .unwrap()
+            .primary_image()
+            .unwrap();
+        assert_eq!((svg2_img.width, svg2_img.height), (10, 10));
+        assert_eq!(svg2_img.pixel_at(5, 5), Some([0, 0, 255, 255]));
+
+        // RAW preview containing an APP1 EXIF segment with an inner JPEG thumbnail (FF D8..FF D9)
+        let jpeg = reg
+            .encode(
+                &sample_image(12, 8),
+                EncodeOptions {
+                    format: ImageFormatKind::Jpeg,
+                    quality: 90,
+                },
+            )
+            .unwrap();
+        let inner_thumb = reg
+            .encode(
+                &sample_image(2, 2),
+                EncodeOptions {
+                    format: ImageFormatKind::Jpeg,
+                    quality: 80,
+                },
+            )
+            .unwrap();
+        let mut jpeg_with_app1_thumb = Vec::new();
+        jpeg_with_app1_thumb.extend_from_slice(&jpeg[..2]); // FF D8
+        let app1_len = (inner_thumb.len() + 2) as u16;
+        jpeg_with_app1_thumb.extend_from_slice(&[0xFF, 0xE1]);
+        jpeg_with_app1_thumb.extend_from_slice(&app1_len.to_be_bytes());
+        jpeg_with_app1_thumb.extend_from_slice(&inner_thumb);
+        jpeg_with_app1_thumb.extend_from_slice(&jpeg[2..]);
+
+        let mut fake_raw = vec![0x49, 0x49, 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00];
+        fake_raw.extend_from_slice(&jpeg_with_app1_thumb);
+        let raw_img = reg
+            .decode_bytes(Path::new("shot.dng"), &fake_raw)
+            .unwrap()
+            .primary_image()
+            .unwrap();
+        assert_eq!((raw_img.width, raw_img.height), (12, 8));
+
+        // FFprobe key=value parser with missing stream duration + format duration fallback + rational fps
+        let ffprobe_out = "[STREAM]\ncodec_name=vp9\ncodec_type=video\nwidth=1280\nheight=720\navg_frame_rate=30000/1001\nduration=N/A\n[/STREAM]\n[STREAM]\ncodec_type=audio\n[/STREAM]\n[FORMAT]\nduration=12.500000\n[/FORMAT]\n";
+        let track = parse_ffprobe_output(ffprobe_out, Path::new("clip.webm")).unwrap();
+        assert_eq!((track.width, track.height), (1280, 720));
+        assert!((track.fps - 29.97003).abs() < 0.01);
+        assert_eq!(track.duration_ms, 12_500);
+        assert!(track.has_audio);
+
+        let frame = VideoFrameYuv {
+            width: 4,
+            height: 4,
+            pts_ms: 100,
+            y_plane: vec![235; 16],
+            u_plane: vec![128; 4],
+            v_plane: vec![128; 4],
+        };
+        assert!(yuv420p_to_rgba8(&frame)[0] >= 250);
+        assert_eq!(
+            nv12_to_rgba8(4, 4, &[16; 16], &[128; 8])[0..4],
+            [0, 0, 0, 255]
+        );
+
+        let dir = tempdir().unwrap();
+        let mp4 = dir.path().join("clip.mp4");
+        fs::write(&mp4, b"synthetic").unwrap();
+        let mut vreg = CodecRegistry::with_defaults();
+        vreg.register_video_decoder(Arc::new(SyntheticTestVideoDecoder::default()));
+        assert!(matches!(
+            vreg.decode_file(&mp4).unwrap(),
+            MediaContent::Video { .. }
+        ));
+        assert_eq!(vreg.decode_video_frame_rgba(&mp4, 250).unwrap().width, 16);
+
+        let file_path = dir.path().join("photo.png");
+        let mut stack = EditStack::new();
+        stack.push(EditOp::RotateCw).unwrap();
+        stack
+            .push(EditOp::Crop(
+                NormalizedRect::new(0.0, 0.0, 0.5, 0.5).unwrap(),
+            ))
+            .unwrap();
+        let saved = reg
+            .save_edited_image(&sample_image(12, 8), &stack, &file_path, true, 92)
+            .unwrap();
+        assert_eq!((saved.width, saved.height), (4, 6));
+        assert_eq!(saved.metadata.path, file_path);
+        assert!(saved.metadata.file_size_bytes > 0);
+        assert!(suggest_copy_path(&file_path).ends_with("photo_edited.png"));
+        assert!(validate_overwrite_target(Path::new("a.svg"), ImageFormatKind::Svg).is_err());
+
+        // Animated overwrite guard rejects flattening animated media in place
+        let mut anim_img = sample_image(4, 4);
+        anim_img.metadata.is_animated = true;
+        anim_img.metadata.format = ImageFormatKind::Gif;
+        assert!(matches!(
+            reg.save_edited_image(
+                &anim_img,
+                &EditStack::new(),
+                &dir.path().join("a.gif"),
+                true,
+                92
+            ),
+            Err(AppError::FormatNotEncodable(_))
+        ));
+
+        // Malformed pixel buffer is rejected cleanly without panicking
+        let mut bad_img = sample_image(4, 4);
+        bad_img.rgba.truncate(8);
+        assert!(bake_edits(&bad_img, &EditStack::new()).is_err());
+
+        for tag in 1..=8 {
+            let orient = ExifOrientation::from_exif_tag(tag);
+            let (w, h, buf) = apply_exif_orientation(6, 4, &sample_image(6, 4).rgba, orient);
+            assert_eq!(buf.len(), (w * h * 4) as usize);
+        }
+    }
+
+    fn crc32_ieee(data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &byte in data {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                if (crc & 1) != 0 {
+                    crc = (crc >> 1) ^ 0xEDB8_8320;
+                } else {
+                    crc >>= 1;
+                }
+            }
+        }
+        !crc
+    }
+
+    fn png_chunk(tag: [u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(12 + payload.len());
+        out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        out.extend_from_slice(&tag);
+        out.extend_from_slice(payload);
+        let crc = crc32_ieee(&out[4..]);
+        out.extend_from_slice(&crc.to_be_bytes());
+        out
+    }
+
+    fn zlib_stored(raw: &[u8]) -> Vec<u8> {
+        assert!(raw.len() <= u16::MAX as usize);
+        let len = raw.len() as u16;
+        let mut out = Vec::with_capacity(raw.len() + 11);
+        out.extend_from_slice(&[0x78, 0x01, 0x01]);
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&(!len).to_le_bytes());
+        out.extend_from_slice(raw);
+        let mut s1 = 1u32;
+        let mut s2 = 0u32;
+        for &b in raw {
+            s1 = (s1 + u32::from(b)) % 65_521;
+            s2 = (s2 + s1) % 65_521;
+        }
+        out.extend_from_slice(&((s2 << 16) | s1).to_be_bytes());
+        out
+    }
+
+    fn extract_png_idat(png: &[u8]) -> Vec<u8> {
+        let mut pos = 8usize;
+        let mut idat = Vec::new();
+        while pos + 12 <= png.len() {
+            let len = u32::from_be_bytes(png[pos..pos + 4].try_into().unwrap()) as usize;
+            let tag = &png[pos + 4..pos + 8];
+            let data = &png[pos + 8..pos + 8 + len];
+            if tag == b"IDAT" {
+                idat.extend_from_slice(data);
+            }
+            pos += 12 + len;
+        }
+        idat
+    }
+
+    fn extract_webp_chunk(webp: &[u8], wanted: &[u8; 4]) -> Vec<u8> {
+        let mut pos = 12usize;
+        while pos + 8 <= webp.len() {
+            let tag = &webp[pos..pos + 4];
+            let len = u32::from_le_bytes(webp[pos + 4..pos + 8].try_into().unwrap()) as usize;
+            let padded = len + (len & 1);
+            if tag == wanted {
+                return webp[pos..pos + 8 + padded].to_vec();
+            }
+            pos += 8 + padded;
+        }
+        panic!("missing WebP chunk {:?}", wanted);
+    }
+
+    #[test]
+    fn compressed_png_iccp_apng_and_animated_webp_decode() {
+        let reg = CodecRegistry::with_defaults();
+        let mut img1 = sample_image(4, 4);
+        img1.rgba
+            .chunks_exact_mut(4)
+            .for_each(|px| px.copy_from_slice(&[240, 20, 20, 255]));
+        let mut img2 = sample_image(4, 4);
+        img2.rgba
+            .chunks_exact_mut(4)
+            .for_each(|px| px.copy_from_slice(&[20, 20, 240, 255]));
+
+        let png1 = reg
+            .encode(
+                &img1,
+                EncodeOptions {
+                    format: ImageFormatKind::Png,
+                    quality: 95,
+                },
+            )
+            .unwrap();
+        let png2 = reg
+            .encode(
+                &img2,
+                EncodeOptions {
+                    format: ImageFormatKind::Png,
+                    quality: 95,
+                },
+            )
+            .unwrap();
+
+        // 1) Compressed PNG iCCP chunk with Display P3 profile
+        let mut iccp_payload = Vec::new();
+        iccp_payload.extend_from_slice(b"Display P3\0");
+        iccp_payload.push(0); // zlib compression method
+        iccp_payload.extend_from_slice(&zlib_stored(b"ICC Display P3 profile data"));
+        let mut png_with_iccp = Vec::new();
+        png_with_iccp.extend_from_slice(&png1[..33]); // signature (8) + IHDR chunk (25)
+        png_with_iccp.extend_from_slice(&png_chunk(*b"iCCP", &iccp_payload));
+        png_with_iccp.extend_from_slice(&png1[33..]);
+        let decoded_p3 = reg
+            .decode_bytes(Path::new("p3.png"), &png_with_iccp)
+            .unwrap();
+        assert_eq!(
+            decoded_p3.metadata().unwrap().color_space,
+            ColorSpaceKind::DisplayP3
+        );
+
+        // 2) Multi-frame APNG (2 frames)
+        let idat1 = extract_png_idat(&png1);
+        let idat2 = extract_png_idat(&png2);
+        let mut actl = Vec::new();
+        actl.extend_from_slice(&2u32.to_be_bytes());
+        actl.extend_from_slice(&0u32.to_be_bytes());
+        let make_fctl = |seq: u32| -> Vec<u8> {
+            let mut b = Vec::with_capacity(26);
+            b.extend_from_slice(&seq.to_be_bytes());
+            b.extend_from_slice(&4u32.to_be_bytes());
+            b.extend_from_slice(&4u32.to_be_bytes());
+            b.extend_from_slice(&0u32.to_be_bytes());
+            b.extend_from_slice(&0u32.to_be_bytes());
+            b.extend_from_slice(&80u16.to_be_bytes());
+            b.extend_from_slice(&1000u16.to_be_bytes());
+            b.push(0);
+            b.push(0);
+            b
+        };
+        let mut fdat = Vec::with_capacity(4 + idat2.len());
+        fdat.extend_from_slice(&2u32.to_be_bytes());
+        fdat.extend_from_slice(&idat2);
+        let mut apng = Vec::new();
+        apng.extend_from_slice(&png1[..33]);
+        apng.extend_from_slice(&png_chunk(*b"acTL", &actl));
+        apng.extend_from_slice(&png_chunk(*b"fcTL", &make_fctl(0)));
+        apng.extend_from_slice(&png_chunk(*b"IDAT", &idat1));
+        apng.extend_from_slice(&png_chunk(*b"fcTL", &make_fctl(1)));
+        apng.extend_from_slice(&png_chunk(*b"fdAT", &fdat));
+        apng.extend_from_slice(&png_chunk(*b"IEND", &[]));
+        let decoded_apng = reg.decode_bytes(Path::new("anim.apng"), &apng).unwrap();
+        assert!(matches!(
+            decoded_apng,
+            MediaContent::Animated { ref frames, .. } if frames.len() == 2
+        ));
+
+        // 3) Multi-frame animated WebP (2 frames)
+        let webp1 = reg
+            .encode(
+                &img1,
+                EncodeOptions {
+                    format: ImageFormatKind::WebP,
+                    quality: 95,
+                },
+            )
+            .unwrap();
+        let webp2 = reg
+            .encode(
+                &img2,
+                EncodeOptions {
+                    format: ImageFormatKind::WebP,
+                    quality: 95,
+                },
+            )
+            .unwrap();
+        let vp8l_1 = extract_webp_chunk(&webp1, b"VP8L");
+        let vp8l_2 = extract_webp_chunk(&webp2, b"VP8L");
+        let make_riff_chunk = |tag: &[u8; 4], payload: &[u8]| -> Vec<u8> {
+            let mut c = Vec::with_capacity(8 + payload.len() + 1);
+            c.extend_from_slice(tag);
+            c.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            c.extend_from_slice(payload);
+            if payload.len() % 2 == 1 {
+                c.push(0);
+            }
+            c
+        };
+        let vp8x = make_riff_chunk(b"VP8X", &[0x12, 0, 0, 0, 3, 0, 0, 3, 0, 0]);
+        let anim = make_riff_chunk(b"ANIM", &[0, 0, 0, 0, 0, 0]);
+        let make_anmf = |sub: &[u8]| -> Vec<u8> {
+            let mut p = Vec::with_capacity(16 + sub.len());
+            p.extend_from_slice(&[0, 0, 0, 0, 0, 0, 3, 0, 0, 3, 0, 0, 100, 0, 0, 0x02]);
+            p.extend_from_slice(sub);
+            make_riff_chunk(b"ANMF", &p)
+        };
+        let anmf1 = make_anmf(&vp8l_1);
+        let anmf2 = make_anmf(&vp8l_2);
+        let riff_body_len = 4 + vp8x.len() + anim.len() + anmf1.len() + anmf2.len();
+        let mut anim_webp = Vec::with_capacity(8 + riff_body_len);
+        anim_webp.extend_from_slice(b"RIFF");
+        anim_webp.extend_from_slice(&(riff_body_len as u32).to_le_bytes());
+        anim_webp.extend_from_slice(b"WEBP");
+        anim_webp.extend_from_slice(&vp8x);
+        anim_webp.extend_from_slice(&anim);
+        anim_webp.extend_from_slice(&anmf1);
+        anim_webp.extend_from_slice(&anmf2);
+        let decoded_webp = reg
+            .decode_bytes(Path::new("anim.webp"), &anim_webp)
+            .unwrap();
+        assert!(matches!(
+            decoded_webp,
+            MediaContent::Animated { ref frames, .. } if frames.len() == 2
+        ));
+    }
+}

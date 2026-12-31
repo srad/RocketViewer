@@ -1,0 +1,36 @@
+[package]
+name = "rv-ui-rune"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "RocketViewer desktop binary, CLI runner, 12-stage headless self-test suite, and pinned Rune UI shell"
+
+[[bin]]
+name = "rocketviewer"
+path = "src/main.rs"
+
+[features]
+default = []
+rune-ui = ["dep:rune", "dep:rune-kit"]
+
+[dependencies]
+rv-domain.workspace = true
+rv-logging.workspace = true
+rv-i18n.workspace = true
+rv-codecs.workspace = true
+rv-store.workspace = true
+rv-platform.workspace = true
+rv-render-wgpu.workspace = true
+rv-app.workspace = true
+clap.workspace = true
+tracing.workspace = true
+tempfile.workspace = true
+
+rune = { git = "https://github.com/anomalyco/rune", rev = "df5f7f73", optional = true }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "df5f7f73", optional = true }
+
+[lints]
+workspace = true

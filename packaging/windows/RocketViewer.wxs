@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="RocketViewer"
+           Manufacturer="srad"
+           Version="1.0.0.0"
+           UpgradeCode="C7E1A308-9C4D-4F31-9B18-8E7015E2D9A1"
+           Scope="perUser">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of RocketViewer is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="INSTALLFOLDER" Name="RocketViewer">
+        <Component Id="MainExecutable" Guid="*">
+          <File Id="RocketViewerExe" Source="..\..\target\release\rocketviewer.exe" KeyPath="yes" />
+          <ProgId Id="RocketViewer.Image" Description="RocketViewer Media File">
+            <Extension Id="png"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
+            <Extension Id="apng"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
+            <Extension Id="jpg"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
+            <Extension Id="jpeg"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
+            <Extension Id="jpe"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
+            <Extension Id="jfif"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
+            <Extension Id="webp"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
+            <Extension Id="gif"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
+            <Extension Id="bmp"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
+            <Extension Id="dib"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
+            <Extension Id="tif"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
+            <Extension Id="tiff"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
+            <Extension Id="tga"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
+            <Extension Id="qoi"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
+            <Extension Id="ico"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
+            <Extension Id="cur"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
+            <Extension Id="hdr"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
+            <Extension Id="ppm"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
+            <Extension Id="pgm"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
+            <Extension Id="pbm"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
+            <Extension Id="pnm"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
+            <Extension Id="svg"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
+            <Extension Id="dng"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
+            <Extension Id="cr2"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
+            <Extension Id="cr3"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
+            <Extension Id="nef"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
+            <Extension Id="arw"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
+            <Extension Id="raf"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
+            <Extension Id="orf"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
+            <Extension Id="rw2"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
+            <Extension Id="mp4"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
+            <Extension Id="mkv"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
+            <Extension Id="webm"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
+            <Extension Id="mov"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
+            <Extension Id="avi"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
+          </ProgId>
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="ProductFeature" Title="RocketViewer" Level="1">
+      <ComponentRef Id="MainExecutable" />
+    </Feature>
+  </Package>
+</Wix>

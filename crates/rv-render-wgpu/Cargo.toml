@@ -1,0 +1,21 @@
+[package]
+name = "rv-render-wgpu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "UI-agnostic WGSL viewport/histogram/video shaders, tiled texture planner (>4096px), and reference renderer for RocketViewer"
+
+[dependencies]
+rv-domain.workspace = true
+bytemuck.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+rv-codecs.workspace = true
+
+[lints]
+workspace = true

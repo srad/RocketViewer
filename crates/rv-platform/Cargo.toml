@@ -1,0 +1,24 @@
+[package]
+name = "rv-platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "OS natural sorting, directory navigation, file watcher, and Windows 11 / Linux shell adapters for RocketViewer"
+
+[dependencies]
+rv-domain.workspace = true
+trash.workspace = true
+notify.workspace = true
+rfd.workspace = true
+arboard.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
