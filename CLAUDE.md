@@ -60,7 +60,7 @@ This protocol applies when ending a Beads implementation workflow. It is subordi
 
 ## Build & Test
 
-Run all quality gates from the workspace root (`RocketViewerV8/`):
+Run all quality gates from the workspace root.
 
 ```powershell
 # Full verification suite (Windows)

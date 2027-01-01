@@ -49,86 +49,93 @@ pub use video::{
 
 const MAX_ANIMATION_TOTAL_BYTES: usize = 256 * 1024 * 1024;
 
-fn collect_bounded_animation_frames<'a>(
-    frames_iter: image::Frames<'a>,
+pub fn check_size(w: u32, h: u32) -> DomainResult<()> {
+    if w == 0 || h == 0 || u64::from(w) * u64::from(h) > 134_217_728 {
+        return Err(AppError::InvalidEdit(format!(
+            "Image dimensions {w} × {h} exceed the RGBA memory limit"
+        )));
+    }
+    Ok(())
+}
+
+fn collect_bounded_animation_frames(
+    frames: image::Frames<'_>,
+    profile: Option<&[u8]>,
     color_space: ColorSpaceKind,
-) -> Option<Vec<AnimationFrame>> {
-    let mut anim_frames = Vec::new();
-    let mut total_bytes = 0usize;
-    for frame_res in frames_iter {
-        let frame = frame_res.ok()?;
+) -> DomainResult<Vec<AnimationFrame>> {
+    let mut result = Vec::new();
+    let mut total = 0usize;
+    for next in frames {
+        let frame = next.map_err(|e| AppError::InvalidEdit(format!("Invalid animation: {e}")))?;
         let (num, den) = frame.delay().numer_denom_ms();
         let delay_ms = (num / den.max(1)).max(10);
-        let buf = frame.into_buffer();
-        let (width, height) = (buf.width(), buf.height());
-        let mut rgba = buf.into_raw();
-        total_bytes = total_bytes.saturating_add(rgba.len());
-        if total_bytes > MAX_ANIMATION_TOTAL_BYTES {
-            break;
+        let buffer = frame.into_buffer();
+        let (width, height) = buffer.dimensions();
+        let mut rgba = buffer.into_raw();
+        total = total.saturating_add(rgba.len());
+        if total > MAX_ANIMATION_TOTAL_BYTES || result.len() >= 10000 {
+            return Err(AppError::InvalidEdit(
+                "Animation exceeds memory or frame limit".into(),
+            ));
         }
-        convert_rgba_to_srgb_in_place(&mut rgba, color_space);
-        anim_frames.push(AnimationFrame {
+        convert_profile(&mut rgba, profile, color_space);
+        result.push(AnimationFrame {
             width,
             height,
-            rgba,
+            rgba: rgba.into(),
             delay_ms,
         });
     }
-    if anim_frames.len() <= 1 {
-        return None;
-    }
-    Some(anim_frames)
+    Ok(result)
 }
 
 fn try_decode_animated(
     format: ImageFormatKind,
     bytes: &[u8],
-) -> Option<(Vec<AnimationFrame>, ColorSpaceKind)> {
+) -> DomainResult<Option<(Vec<AnimationFrame>, ColorSpaceKind)>> {
+    let err = |e: image::ImageError| AppError::InvalidEdit(format!("Invalid animation: {e}"));
+    macro_rules! decode {
+        ($d:ident,$frames:expr) => {{
+            let (w, h) = $d.dimensions();
+            check_size(w, h)?;
+            if u64::from(w) * u64::from(h) * 4 > MAX_ANIMATION_TOTAL_BYTES as u64 {
+                return Err(AppError::InvalidEdit(
+                    "Animation canvas exceeds memory limit".into(),
+                ));
+            }
+            let profile = $d.icc_profile().ok().flatten();
+            let color_space = profile
+                .as_deref()
+                .map(detect_color_space)
+                .unwrap_or(ColorSpaceKind::Srgb);
+            let frames =
+                collect_bounded_animation_frames($frames, profile.as_deref(), color_space)?;
+            if frames.is_empty() {
+                return Err(AppError::InvalidEdit("Empty animation".into()));
+            }
+            Ok(Some((frames, color_space)))
+        }};
+    }
     match format {
         ImageFormatKind::Gif => {
-            let mut decoder = GifDecoder::new(Cursor::new(bytes)).ok()?;
-            let color_space = decoder
-                .icc_profile()
-                .ok()
-                .flatten()
-                .as_deref()
-                .map(detect_color_space)
-                .unwrap_or(ColorSpaceKind::Srgb);
-            let frames = collect_bounded_animation_frames(decoder.into_frames(), color_space)?;
-            Some((frames, color_space))
+            let mut d = GifDecoder::new(Cursor::new(bytes)).map_err(err)?;
+            decode!(d, d.into_frames())
         }
         ImageFormatKind::WebP => {
-            let mut decoder = WebPDecoder::new(Cursor::new(bytes)).ok()?;
-            if !decoder.has_animation() {
-                return None;
+            let mut d = WebPDecoder::new(Cursor::new(bytes)).map_err(err)?;
+            if !d.has_animation() {
+                return Ok(None);
             }
-            let color_space = decoder
-                .icc_profile()
-                .ok()
-                .flatten()
-                .as_deref()
-                .map(detect_color_space)
-                .unwrap_or(ColorSpaceKind::Srgb);
-            let frames = collect_bounded_animation_frames(decoder.into_frames(), color_space)?;
-            Some((frames, color_space))
+            decode!(d, d.into_frames())
         }
         ImageFormatKind::Png => {
-            let mut decoder = PngDecoder::new(Cursor::new(bytes)).ok()?;
-            if !decoder.is_apng().unwrap_or(false) {
-                return None;
+            let mut d = PngDecoder::new(Cursor::new(bytes)).map_err(err)?;
+            if !d.is_apng().map_err(err)? {
+                return Ok(None);
             }
-            let color_space = decoder
-                .icc_profile()
-                .ok()
-                .flatten()
-                .as_deref()
-                .map(detect_color_space)
-                .unwrap_or(ColorSpaceKind::Srgb);
-            let apng = decoder.apng().ok()?;
-            let frames = collect_bounded_animation_frames(apng.into_frames(), color_space)?;
-            Some((frames, color_space))
+            decode!(d, d.apng().map_err(err)?.into_frames())
         }
-        _ => None,
+        _ => Ok(None),
     }
 }
 
@@ -139,7 +146,7 @@ fn channel_bit_depth(color_type: ColorType) -> u8 {
 
 fn rgba_to_rgb_packed(rgba: &[u8]) -> Vec<u8> {
     let mut rgb = Vec::with_capacity((rgba.len() / 4) * 3);
-    for px in rgba.chunks_exact(4) {
+    for px in rgba.as_chunks::<4>().0 {
         rgb.extend_from_slice(&px[..3]);
     }
     rgb
@@ -200,7 +207,20 @@ impl MediaDecoder for StandardImageDecoder {
             .map(|m| m.permissions().readonly())
             .unwrap_or(false);
 
-        if let Some((anim_frames, color_space)) = try_decode_animated(format, bytes) {
+        if let Some((mut anim_frames, color_space)) = try_decode_animated(format, bytes)? {
+            if exif.orientation != rv_domain::ExifOrientation::Normal {
+                for frame in &mut anim_frames {
+                    let (width, height, pixels) = apply_exif_orientation(
+                        frame.width,
+                        frame.height,
+                        &frame.rgba,
+                        exif.orientation,
+                    );
+                    frame.width = width;
+                    frame.height = height;
+                    frame.rgba = pixels.into();
+                }
+            }
             let (w, h) = (anim_frames[0].width, anim_frames[0].height);
             let metadata = MediaMetadata {
                 path: path.to_path_buf(),
@@ -241,11 +261,17 @@ impl MediaDecoder for StandardImageDecoder {
             path: path.to_path_buf(),
             reason: e.to_string(),
         })?;
+        let (w, h) = decoder.dimensions();
+        check_size(w, h)?;
+        if decoder.total_bytes() > 512 * 1024 * 1024 {
+            return Err(AppError::DecodeFailed {
+                path: path.into(),
+                reason: "Decoded source exceeds memory limit".into(),
+            });
+        }
         let bit_depth = channel_bit_depth(decoder.color_type());
-        let color_space = decoder
-            .icc_profile()
-            .ok()
-            .flatten()
+        let profile = decoder.icc_profile().ok().flatten();
+        let color_space = profile
             .as_deref()
             .map(detect_color_space)
             .unwrap_or(ColorSpaceKind::Srgb);
@@ -260,15 +286,42 @@ impl MediaDecoder for StandardImageDecoder {
             reason: e.to_string(),
         })?;
 
-        let raw_rgba = dyn_img.to_rgba8();
-        let (width, height, mut rgba) = apply_exif_orientation(
-            raw_rgba.width(),
-            raw_rgba.height(),
-            raw_rgba.as_raw(),
-            exif.orientation,
-        );
-        convert_rgba_to_srgb_in_place(&mut rgba, color_space);
+        let raw_rgba = dyn_img.into_rgba8();
+        let (width, height, mut rgba) = if exif.orientation == rv_domain::ExifOrientation::Normal {
+            (raw_rgba.width(), raw_rgba.height(), raw_rgba.into_raw())
+        } else {
+            apply_exif_orientation(
+                raw_rgba.width(),
+                raw_rgba.height(),
+                raw_rgba.as_raw(),
+                exif.orientation,
+            )
+        };
+        convert_profile(&mut rgba, profile.as_deref(), color_space);
 
+        let frame_count = if format == ImageFormatKind::Tiff {
+            let mut d = tiff::decoder::Decoder::new(Cursor::new(bytes)).map_err(|e| {
+                AppError::DecodeFailed {
+                    path: path.into(),
+                    reason: e.to_string(),
+                }
+            })?;
+            let mut count = 1;
+            while d.more_images() {
+                if count >= 10000 || d.next_image().is_err() {
+                    return Err(AppError::DecodeFailed {
+                        path: path.into(),
+                        reason: "Invalid or excessive TIFF pages".into(),
+                    });
+                }
+                count += 1;
+            }
+            count
+        } else if format == ImageFormatKind::Ico && bytes.len() >= 6 {
+            usize::from(u16::from_le_bytes([bytes[4], bytes[5]])).max(1)
+        } else {
+            1
+        };
         let metadata = MediaMetadata {
             path: path.to_path_buf(),
             file_size_bytes: bytes.len() as u64,
@@ -280,14 +333,14 @@ impl MediaDecoder for StandardImageDecoder {
             exif,
             modified_timestamp_iso,
             is_animated: false,
-            frame_count: 1,
+            frame_count,
             is_read_only,
         };
 
         Ok(MediaContent::Still(DecodedImage {
             width,
             height,
-            rgba,
+            rgba: rgba.into(),
             metadata,
         }))
     }
@@ -480,6 +533,16 @@ impl CodecRegistry {
     }
 
     pub fn decode_file(&self, path: &Path) -> DomainResult<MediaContent> {
+        self.decode_with_preview(path, 0, |_| {})
+    }
+
+    /// Decode from one bounded read so both views use the same snapshot.
+    pub fn decode_with_preview(
+        &self,
+        path: &Path,
+        side: u16,
+        preview: impl FnOnce(DecodedImage),
+    ) -> DomainResult<MediaContent> {
         if path
             .extension()
             .and_then(|e| e.to_str())
@@ -490,7 +553,7 @@ impl CodecRegistry {
             }
             return self.decode_video_file(path);
         }
-        let bytes = fs::read(path).map_err(|e| {
+        let bytes = read_bounded(path).map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 AppError::FileNotFound(path.to_path_buf())
             } else {
@@ -500,6 +563,30 @@ impl CodecRegistry {
                 }
             }
         })?;
+        if side > 0 {
+            if let Some(image) = scaled_jpeg(path, &bytes, side) {
+                preview(image);
+            }
+        }
+        self.decode_bytes(path, &bytes)
+    }
+
+    pub fn thumbnail_source(&self, path: &Path, side: u16) -> DomainResult<MediaContent> {
+        if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(ImageFormatKind::from_extension)
+            != Some(ImageFormatKind::Jpeg)
+        {
+            return self.decode_file(path);
+        }
+        let bytes = read_bounded(path).map_err(|e| AppError::Io {
+            path: path.into(),
+            reason: e.to_string(),
+        })?;
+        if let Some(img) = scaled_jpeg(path, &bytes, side) {
+            return Ok(MediaContent::Still(img));
+        }
         self.decode_bytes(path, &bytes)
     }
 
@@ -519,7 +606,7 @@ impl CodecRegistry {
                     Box::new(DecodedImage {
                         width: yuv.width,
                         height: yuv.height,
-                        rgba,
+                        rgba: rgba.into(),
                         metadata: MediaMetadata {
                             path: path.to_path_buf(),
                             file_size_bytes,
@@ -572,7 +659,7 @@ impl CodecRegistry {
                 return Ok(DecodedImage {
                     width: frame.width,
                     height: frame.height,
-                    rgba,
+                    rgba: rgba.into(),
                     metadata: MediaMetadata {
                         path: path.to_path_buf(),
                         file_size_bytes: 0,
@@ -612,15 +699,34 @@ impl CodecRegistry {
         overwrite_guard: bool,
         quality: u8,
     ) -> DomainResult<DecodedImage> {
+        self.save_checked(source, stack, target_path, overwrite_guard, quality, || {
+            Ok(())
+        })
+    }
+
+    pub fn save_checked(
+        &self,
+        source: &DecodedImage,
+        stack: &rv_domain::EditStack,
+        target_path: &Path,
+        overwrite_guard: bool,
+        quality: u8,
+        verify: impl FnOnce() -> DomainResult<()>,
+    ) -> DomainResult<DecodedImage> {
         let format = target_path
             .extension()
             .and_then(|e| e.to_str())
             .map(ImageFormatKind::from_extension)
             .filter(|f| *f != ImageFormatKind::Unknown)
-            .unwrap_or(source.metadata.format);
+            .ok_or_else(|| AppError::FormatNotEncodable(target_path.display().to_string()))?;
 
         if overwrite_guard {
-            if source.metadata.is_animated {
+            if source.metadata.is_animated
+                || source.metadata.frame_count > 1
+                || source.metadata.bit_depth > 8
+                || !source.metadata.format.is_encodable_in_place()
+                || source.metadata.format != format
+            {
                 return Err(AppError::FormatNotEncodable(format!(
                     "Animated {}",
                     format.display_name()
@@ -644,7 +750,7 @@ impl CodecRegistry {
                 quality: effective_quality,
             },
         )?;
-        write_atomic(target_path, &encoded)?;
+        atomic_io::publish(target_path, &encoded, overwrite_guard, verify)?;
         baked.metadata.path = target_path.to_path_buf();
         baked.metadata.format = format;
         baked.metadata.file_size_bytes = encoded.len() as u64;
@@ -653,6 +759,104 @@ impl CodecRegistry {
         baked.metadata.is_read_only = false;
         Ok(baked)
     }
+}
+
+fn read_bounded(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    const LIMIT: u64 = 512 * 1024 * 1024;
+    let f = fs::File::open(path)?;
+    let size = f.metadata()?.len();
+    let fail = || std::io::Error::other("Encoded input exceeds memory limit");
+    if size > LIMIT {
+        return Err(fail());
+    }
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(size as usize).map_err(|_| fail())?;
+    f.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(fail());
+    }
+    Ok(bytes)
+}
+
+fn convert_profile(pixels: &mut [u8], icc: Option<&[u8]>, fallback: ColorSpaceKind) {
+    if let Some(transform) = icc
+        .and_then(|data| moxcms::ColorProfile::new_from_slice(data).ok())
+        .and_then(|p| {
+            p.create_in_place_transform_8bit(
+                moxcms::Layout::Rgba,
+                &moxcms::ColorProfile::new_srgb(),
+                Default::default(),
+            )
+            .ok()
+        })
+    {
+        if transform.transform(pixels).is_ok() {
+            return;
+        }
+    }
+    convert_rgba_to_srgb_in_place(pixels, fallback);
+}
+
+fn scaled_jpeg(path: &Path, bytes: &[u8], side: u16) -> Option<DecodedImage> {
+    if !bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        return None;
+    }
+    let mut decoder = jpeg_decoder::Decoder::new(bytes);
+    decoder.read_info().ok()?;
+    let info = decoder.info()?;
+    if info.width.max(info.height) < side.saturating_mul(2)
+        || info.pixel_format != jpeg_decoder::PixelFormat::RGB24
+    {
+        return None;
+    }
+    let factor = side as f32 / info.width.max(info.height) as f32;
+    let (w, h) = decoder
+        .scale(
+            ((info.width as f32 * factor).ceil() as u16).max(1),
+            ((info.height as f32 * factor).ceil() as u16).max(1),
+        )
+        .ok()?;
+    if w.max(h) > side.saturating_mul(2) {
+        return None;
+    }
+    let rgb = decoder.decode().ok()?;
+    let mut rgba = Vec::with_capacity(rgb.len() / 3 * 4);
+    for p in rgb.as_chunks::<3>().0 {
+        rgba.extend_from_slice(&[p[0], p[1], p[2], 255]);
+    }
+    let exif = parse_exif(bytes);
+    let profile = decoder.icc_profile();
+    let color_space = profile
+        .as_deref()
+        .map(detect_color_space)
+        .unwrap_or(ColorSpaceKind::Srgb);
+    convert_profile(&mut rgba, profile.as_deref(), color_space);
+    let (width, height, rgba) = apply_exif_orientation(w.into(), h.into(), &rgba, exif.orientation);
+    let (ow, oh) = if exif.orientation.swaps_dimensions() {
+        (info.height, info.width)
+    } else {
+        (info.width, info.height)
+    };
+    Some(DecodedImage {
+        width,
+        height,
+        rgba: rgba.into(),
+        metadata: MediaMetadata {
+            width: ow.into(),
+            height: oh.into(),
+            exif,
+            color_space,
+            path: path.into(),
+            format: ImageFormatKind::Jpeg,
+            bit_depth: 8,
+            is_animated: false,
+            is_read_only: true,
+            frame_count: 1,
+            modified_timestamp_iso: None,
+            file_size_bytes: bytes.len() as u64,
+        },
+    })
 }
 
 fn detect_format(path: &Path, bytes: &[u8]) -> ImageFormatKind {
@@ -724,7 +928,7 @@ mod tests {
         DecodedImage {
             width: w,
             height: h,
-            rgba,
+            rgba: rgba.into(),
             metadata: MediaMetadata {
                 path: PathBuf::from("sample.png"),
                 file_size_bytes: (w * h * 4) as u64,
@@ -740,6 +944,49 @@ mod tests {
                 is_read_only: false,
             },
         }
+    }
+
+    #[test]
+    fn reject_lossy_overwrite_and_existing_copy_destination() {
+        let reg = CodecRegistry::with_defaults();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("existing.png");
+        let mut img = sample_image(4, 4);
+        img.metadata.format = ImageFormatKind::Png;
+        std::fs::write(&path, b"original").unwrap();
+        for (depth, frames) in [(16, 1), (8, 2)] {
+            img.metadata.bit_depth = depth;
+            img.metadata.frame_count = frames;
+            assert!(reg
+                .save_edited_image(&img, &rv_domain::EditStack::new(), &path, true, 90)
+                .is_err());
+            assert!(reg
+                .save_edited_image(&img, &rv_domain::EditStack::new(), &path, false, 90)
+                .is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        }
+    }
+
+    #[test]
+    fn scaled_jpeg_preview_preserves_source_dimensions_and_pixels() {
+        let reg = CodecRegistry::with_defaults();
+        let img = sample_image(2048, 1024);
+        let encoded = reg
+            .encode(
+                &img,
+                EncodeOptions {
+                    format: ImageFormatKind::Jpeg,
+                    quality: 90,
+                },
+            )
+            .unwrap();
+        let preview = scaled_jpeg(Path::new("source.jpg"), &encoded, 512).unwrap();
+        assert_eq!(
+            (preview.metadata.width, preview.metadata.height),
+            (2048, 1024)
+        );
+        assert_eq!((preview.width, preview.height), (512, 256));
+        assert_eq!(preview.rgba.len(), 512 * 256 * 4);
     }
 
     #[test]
@@ -928,7 +1175,7 @@ mod tests {
 
         // Malformed pixel buffer is rejected cleanly without panicking
         let mut bad_img = sample_image(4, 4);
-        bad_img.rgba.truncate(8);
+        bad_img.rgba = bad_img.rgba[..8].into();
         assert!(bake_edits(&bad_img, &EditStack::new()).is_err());
 
         for tag in 1..=8 {
@@ -1014,12 +1261,16 @@ mod tests {
     fn compressed_png_iccp_apng_and_animated_webp_decode() {
         let reg = CodecRegistry::with_defaults();
         let mut img1 = sample_image(4, 4);
-        img1.rgba
-            .chunks_exact_mut(4)
+        Arc::make_mut(&mut img1.rgba)
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
             .for_each(|px| px.copy_from_slice(&[240, 20, 20, 255]));
         let mut img2 = sample_image(4, 4);
-        img2.rgba
-            .chunks_exact_mut(4)
+        Arc::make_mut(&mut img2.rgba)
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
             .for_each(|px| px.copy_from_slice(&[20, 20, 240, 255]));
 
         let png1 = reg

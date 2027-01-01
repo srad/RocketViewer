@@ -195,13 +195,13 @@ mod tests {
                 AnimationFrame {
                     width: 1,
                     height: 1,
-                    rgba: vec![10, 0, 0, 255],
+                    rgba: [10, 0, 0, 255].into(),
                     delay_ms: 50,
                 },
                 AnimationFrame {
                     width: 1,
                     height: 1,
-                    rgba: vec![200, 0, 0, 255],
+                    rgba: [200, 0, 0, 255].into(),
                     delay_ms: 50,
                 },
             ],

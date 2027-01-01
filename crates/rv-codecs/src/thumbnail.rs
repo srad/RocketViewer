@@ -17,7 +17,7 @@ pub fn generate_thumbnail(source: &DecodedImage, max_side: u32) -> DomainResult<
     Ok(DecodedImage {
         width: dst_w,
         height: dst_h,
-        rgba,
+        rgba: rgba.into(),
         metadata,
     })
 }

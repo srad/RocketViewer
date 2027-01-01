@@ -16,7 +16,7 @@ function Invoke-Checked {
     }
 }
 
-Write-Host "=== RocketViewer V8 (v1.0.0) Full Verification Suite ===" -ForegroundColor Magenta
+Write-Host "=== RocketViewer (v0.1.0) Full Verification Suite ===" -ForegroundColor Magenta
 
 Invoke-Checked "[1/7] Checking formatting..." {
     cargo fmt --all -- --check
@@ -52,4 +52,4 @@ if (Get-Command cargo-llvm-cov -ErrorAction SilentlyContinue) {
     Write-Host "cargo-llvm-cov not installed; skip coverage summary (install with: cargo install cargo-llvm-cov)" -ForegroundColor Yellow
 }
 
-Write-Host "`nAll RocketViewer V8 (v1.0.0) checks passed!" -ForegroundColor Green
+Write-Host "`nAll RocketViewer (v0.1.0) checks passed!" -ForegroundColor Green

@@ -1,10 +1,7 @@
 use rv_domain::{AppError, DomainResult, ImageFormatKind};
-use std::fs::{self, File};
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn non_empty_parent(path: &Path) -> &Path {
     path.parent()
@@ -25,64 +22,41 @@ pub fn validate_overwrite_target(path: &Path, format: ImageFormatKind) -> Domain
 }
 
 pub fn write_atomic(target_path: &Path, bytes: &[u8]) -> DomainResult<()> {
-    let parent = non_empty_parent(target_path);
-    if parent != Path::new(".") {
-        fs::create_dir_all(parent).map_err(|e| AppError::Io {
-            path: parent.to_path_buf(),
-            reason: e.to_string(),
-        })?;
-    }
-    let file_name = target_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("image");
+    publish(target_path, bytes, true, || Ok(()))
+}
 
-    let pid = std::process::id();
-    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_path: PathBuf = parent.join(format!(".{file_name}.{pid}.{seq}.rvtmp"));
-
-    let write_res = (|| -> std::io::Result<()> {
-        let mut f = File::create(&tmp_path)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        Ok(())
-    })();
-
-    if let Err(e) = write_res {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(AppError::Io {
-            path: target_path.to_path_buf(),
-            reason: e.to_string(),
-        });
-    }
-
-    if let Err(first_err) = fs::rename(&tmp_path, target_path) {
-        if target_path.exists() {
-            let bak_path = parent.join(format!(".{file_name}.{pid}.{seq}.rvbak"));
-            if fs::rename(target_path, &bak_path).is_ok() {
-                match fs::rename(&tmp_path, target_path) {
-                    Ok(()) => {
-                        let _ = fs::remove_file(&bak_path);
-                        return Ok(());
-                    }
-                    Err(replace_err) => {
-                        let _ = fs::rename(&bak_path, target_path);
-                        let _ = fs::remove_file(&tmp_path);
-                        return Err(AppError::Io {
-                            path: target_path.to_path_buf(),
-                            reason: replace_err.to_string(),
-                        });
-                    }
-                }
+pub fn publish(
+    path: &Path,
+    bytes: &[u8],
+    replace: bool,
+    verify: impl FnOnce() -> DomainResult<()>,
+) -> DomainResult<()> {
+    let parent = non_empty_parent(path);
+    let fail = |e: std::io::Error| AppError::Io {
+        path: path.into(),
+        reason: e.to_string(),
+    };
+    fs::create_dir_all(parent).map_err(fail)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(fail)?;
+    tmp.write_all(bytes).map_err(fail)?;
+    if replace {
+        if let Ok(meta) = fs::symlink_metadata(path) {
+            if !meta.is_file() || meta.permissions().readonly() {
+                return Err(AppError::ReadOnlyTarget(path.into()));
             }
+            tmp.as_file()
+                .set_permissions(meta.permissions())
+                .map_err(fail)?;
         }
-        let _ = fs::remove_file(&tmp_path);
-        return Err(AppError::Io {
-            path: target_path.to_path_buf(),
-            reason: first_err.to_string(),
-        });
     }
-
+    tmp.as_file().sync_all().map_err(fail)?;
+    verify()?;
+    if replace {
+        tmp.persist(path)
+    } else {
+        tmp.persist_noclobber(path)
+    }
+    .map_err(|e| fail(e.error))?;
     Ok(())
 }
 

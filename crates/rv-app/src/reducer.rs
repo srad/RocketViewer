@@ -7,15 +7,73 @@ use rv_domain::{
 
 pub fn reduce(state: &mut AppState, cmd: AppCommand) -> Vec<AppEffect> {
     let mut effects = Vec::new();
+    use AppCommand::*;
+    if state.is_loading
+        && state.edit_stack.is_dirty()
+        && !matches!(
+            cmd,
+            MediaLoaded { .. } | MediaLoadFailed { .. } | ActionFailed(_)
+        )
+    {
+        return effects;
+    }
+    if state.is_saving && !matches!(cmd, SaveCompleted { .. } | SaveFailed { .. } | ClearNotice) {
+        return effects;
+    }
+    if state.guard.is_prompt_open()
+        && !matches!(cmd, ResolveUnsavedGuard(_) | ClearNotice | ActionFailed(_))
+    {
+        return effects;
+    }
+    if state.confirming_delete && !matches!(cmd, ConfirmDelete(_)) {
+        return effects;
+    }
+    if (state.is_loading || state.mode == AppMode::Library)
+        && matches!(
+            cmd,
+            RequestDeleteCurrent
+                | RenameCurrentFile(_)
+                | ToggleFavorite
+                | OpenWith
+                | RevealInFileManager
+                | CopyToClipboard
+                | CopyFullPathToClipboard
+                | RequestSaveAs
+                | SaveAsConfirmed(_)
+                | SetWallpaper(_)
+                | SetLockScreen
+                | RotateLeft
+                | RotateRight
+                | FlipHorizontal
+                | FlipVertical
+                | ToggleCropMode
+                | CommitCropDraft
+                | ApplyCrop(_)
+                | ToggleResizeDialog
+                | CommitResizeDraft
+                | ApplyResize { .. }
+                | Undo
+                | Redo
+                | ResetEdits
+                | VideoTogglePlay
+                | TickVideo { .. }
+                | TickAnimation { .. }
+        )
+    {
+        return effects;
+    }
+    if state.mode == AppMode::Library
+        && matches!(cmd, NextImage | PrevImage | FirstImage | LastImage)
+    {
+        return effects;
+    }
 
     match cmd {
         AppCommand::OpenPath(path) => {
-            state.mode = AppMode::Viewer;
             intercept_or_run(state, PendingAction::OpenPath(path), &mut effects);
         }
         AppCommand::HandleDroppedFiles(paths) => {
             if let Some(first) = paths.into_iter().next() {
-                state.mode = AppMode::Viewer;
                 intercept_or_run(state, PendingAction::OpenPath(first), &mut effects);
             }
         }
@@ -30,12 +88,12 @@ pub fn reduce(state: &mut AppState, cmd: AppCommand) -> Vec<AppEffect> {
             }
         }
         AppCommand::FirstImage => {
-            if state.directory_len > 1 && state.directory_index != Some(0) {
+            if state.browse_len > 1 && state.browse_index != Some(0) {
                 intercept_or_run(state, PendingAction::FirstImage, &mut effects);
             }
         }
         AppCommand::LastImage => {
-            if state.directory_len > 1 && state.directory_index != Some(state.directory_len - 1) {
+            if state.browse_len > 1 && state.browse_index != Some(state.browse_len - 1) {
                 intercept_or_run(state, PendingAction::LastImage, &mut effects);
             }
         }
@@ -43,7 +101,16 @@ pub fn reduce(state: &mut AppState, cmd: AppCommand) -> Vec<AppEffect> {
             intercept_or_run(state, PendingAction::CloseWindow, &mut effects);
         }
         AppCommand::RequestDeleteCurrent => {
-            if state.active_path.is_some() {
+            if state.active_path.is_some() && !state.conflicted {
+                if state.config.confirm_delete {
+                    state.confirming_delete = true;
+                    return effects;
+                }
+                intercept_or_run(state, PendingAction::DeleteCurrent, &mut effects);
+            }
+        }
+        AppCommand::ConfirmDelete(yes) => {
+            if std::mem::take(&mut state.confirming_delete) && yes && !state.conflicted {
                 intercept_or_run(state, PendingAction::DeleteCurrent, &mut effects);
             }
         }
@@ -51,6 +118,18 @@ pub fn reduce(state: &mut AppState, cmd: AppCommand) -> Vec<AppEffect> {
             if let Some(resolution) = state.guard.resolve(decision) {
                 match resolution {
                     GuardResolution::OverwriteThenExecute(next) => {
+                        if state.conflicted
+                            || state.active_path.is_none()
+                            || matches!(next, PendingAction::DeleteCurrent)
+                        {
+                            state.guard.reopen(next);
+                            state.last_notice = Some(StatusNotice {
+                                is_error: true,
+                                message_key: "err-format-not-encodable".into(),
+                                detail: None,
+                            });
+                            return effects;
+                        }
                         if let Some(path) = state.active_path.clone() {
                             effects.push(AppEffect::SaveEdited {
                                 target_path: path,
@@ -67,9 +146,7 @@ pub fn reduce(state: &mut AppState, cmd: AppCommand) -> Vec<AppEffect> {
                         });
                     }
                     GuardResolution::DiscardThenExecute(next) => {
-                        state.edit_stack.clear();
-                        state.is_crop_mode = false;
-                        state.is_resize_dialog_open = false;
+                        // Keep the source intact until its replacement actually succeeds.
                         execute_pending_action(state, next, &mut effects);
                     }
                     GuardResolution::Cancelled => {}
@@ -94,13 +171,28 @@ pub fn reduce(state: &mut AppState, cmd: AppCommand) -> Vec<AppEffect> {
                 )),
                 _ => None,
             };
+            let sharpen = state.preview.as_ref().is_some_and(|p| {
+                p.metadata.path == path && p.metadata.width == w && p.metadata.height == h
+            });
+            state.animation_cycle_ms = match content.as_ref() {
+                MediaContent::Animated { frames, .. } => {
+                    frames.iter().map(|f| u64::from(f.delay_ms.max(10))).sum()
+                }
+                _ => 0,
+            };
             state.active_path = Some(path);
+            state.conflicted = false;
+            state.preview = None;
+            state.browse_index = Some(directory_index);
+            state.browse_len = directory_len;
             state.active_media = Some(content);
             state.directory_index = Some(directory_index);
             state.directory_len = directory_len;
             state.is_favorite = is_favorite;
             state.edit_stack.clear();
-            state.zoom.reset_fit();
+            if !sharpen {
+                state.zoom.reset_fit();
+            }
             state.is_crop_mode = false;
             state.is_resize_dialog_open = false;
             state.resize_draft = ResizeDraft::from_dimensions(w, h);
@@ -116,6 +208,7 @@ pub fn reduce(state: &mut AppState, cmd: AppCommand) -> Vec<AppEffect> {
             }
         }
         AppCommand::MediaLoadFailed { path, error } => {
+            state.preview = None;
             state.is_loading = false;
             state.last_notice = Some(StatusNotice {
                 is_error: true,
@@ -128,6 +221,7 @@ pub fn reduce(state: &mut AppState, cmd: AppCommand) -> Vec<AppEffect> {
             overwrote_original: _,
             pending_next,
         } => {
+            state.is_saving = false;
             state.edit_stack.clear();
             state.is_crop_mode = false;
             state.is_resize_dialog_open = false;
@@ -142,6 +236,7 @@ pub fn reduce(state: &mut AppState, cmd: AppCommand) -> Vec<AppEffect> {
             error,
             pending_next,
         } => {
+            state.is_saving = false;
             if let Some(next) = pending_next {
                 state.guard.reopen(next);
             }
@@ -194,6 +289,13 @@ pub fn reduce(state: &mut AppState, cmd: AppCommand) -> Vec<AppEffect> {
             directory_index,
             directory_len,
         } => {
+            state.active_path = None;
+            state.active_media = None;
+            state.video_transport = None;
+            state.active_histogram = None;
+            state.is_favorite = false;
+            state.browse_index = directory_index;
+            state.browse_len = directory_len;
             state.edit_stack.clear();
             state.directory_index = directory_index;
             state.directory_len = directory_len;
@@ -217,6 +319,7 @@ pub fn reduce(state: &mut AppState, cmd: AppCommand) -> Vec<AppEffect> {
                 || trimmed == "."
                 || trimmed == ".."
                 || trimmed.contains(['/', '\\', '\0'])
+                || (cfg!(windows) && trimmed.contains(':'))
             {
                 let err = AppError::InvalidEdit(
                     "new filename must be a valid single path component".into(),
@@ -250,7 +353,11 @@ pub fn reduce(state: &mut AppState, cmd: AppCommand) -> Vec<AppEffect> {
             intercept_or_run(state, PendingAction::PasteClipboard, &mut effects);
         }
         AppCommand::RequestSaveAs => {
-            if let Some(path) = state.active_path.clone() {
+            if state.active_media.is_some() {
+                let path = state
+                    .active_path
+                    .clone()
+                    .unwrap_or_else(|| "clipboard.png".into());
                 effects.push(AppEffect::PromptSaveAs {
                     suggested_path: rv_codecs::suggest_copy_path(&path),
                 });
@@ -293,6 +400,7 @@ pub fn reduce(state: &mut AppState, cmd: AppCommand) -> Vec<AppEffect> {
             if let Some((w, h)) = current_effective_dims(state) {
                 state.is_crop_mode = !state.is_crop_mode;
                 if state.is_crop_mode {
+                    state.is_resize_dialog_open = false;
                     state.crop_draft = state.crop_preset.centered_rect(w, h);
                 }
             }
@@ -304,6 +412,14 @@ pub fn reduce(state: &mut AppState, cmd: AppCommand) -> Vec<AppEffect> {
             }
         }
         AppCommand::UpdateCropDraft(rect) => {
+            let mut rect = rect;
+            if let Some((w, h)) = current_effective_dims(state) {
+                if let Some(aspect) = state.crop_preset.ratio(w, h) {
+                    let ratio = aspect * h as f32 / w.max(1) as f32;
+                    rect.width = rect.width.min(rect.height * ratio);
+                    rect.height = rect.width / ratio;
+                }
+            }
             if let Ok(valid) = NormalizedRect::new(rect.x, rect.y, rect.width, rect.height) {
                 state.crop_draft = valid;
             }
@@ -324,6 +440,7 @@ pub fn reduce(state: &mut AppState, cmd: AppCommand) -> Vec<AppEffect> {
             if let Some((w, h)) = current_effective_dims(state) {
                 state.is_resize_dialog_open = !state.is_resize_dialog_open;
                 if state.is_resize_dialog_open {
+                    state.is_crop_mode = false;
                     state.resize_draft = ResizeDraft::from_dimensions(w, h);
                 }
             }
@@ -376,11 +493,15 @@ pub fn reduce(state: &mut AppState, cmd: AppCommand) -> Vec<AppEffect> {
             state.is_resize_dialog_open = false;
         }
         AppCommand::Undo => {
+            state.is_crop_mode = false;
+            state.is_resize_dialog_open = false;
             if state.edit_stack.undo().is_some() && state.is_inspector_open {
                 effects.push(AppEffect::ComputeHistogram);
             }
         }
         AppCommand::Redo => {
+            state.is_crop_mode = false;
+            state.is_resize_dialog_open = false;
             if state.edit_stack.redo().is_some() && state.is_inspector_open {
                 effects.push(AppEffect::ComputeHistogram);
             }
@@ -484,8 +605,10 @@ pub fn reduce(state: &mut AppState, cmd: AppCommand) -> Vec<AppEffect> {
                     if !frames.is_empty() {
                         let start_idx = state.animation_frame_index % frames.len();
                         state.animation_frame_index = start_idx;
+                        let elapsed = u64::from(state.animation_accum_ms) + u64::from(elapsed_ms);
+                        let cycle = state.animation_cycle_ms.max(1);
                         state.animation_accum_ms =
-                            state.animation_accum_ms.saturating_add(elapsed_ms);
+                            (elapsed % cycle).min(u64::from(u32::MAX)) as u32;
                         let mut steps = 0usize;
                         while steps < frames.len() {
                             let delay = frames[state.animation_frame_index].delay_ms.max(10);
@@ -496,10 +619,6 @@ pub fn reduce(state: &mut AppState, cmd: AppCommand) -> Vec<AppEffect> {
                             state.animation_frame_index =
                                 (state.animation_frame_index + 1) % frames.len();
                             steps += 1;
-                        }
-                        if steps >= frames.len() {
-                            let delay = frames[state.animation_frame_index].delay_ms.max(10);
-                            state.animation_accum_ms %= delay;
                         }
                         if state.animation_frame_index != start_idx {
                             effects.push(AppEffect::UploadAnimationFrame {
@@ -590,9 +709,11 @@ pub fn reduce(state: &mut AppState, cmd: AppCommand) -> Vec<AppEffect> {
         }
         AppCommand::LibraryToggleFavoritesOnly => {
             state.library.favorites_only = !state.library.favorites_only;
+            state.library.reindex();
         }
         AppCommand::LibrarySetSearch(query) => {
             state.library.search_query = query;
+            state.library.reindex();
         }
         AppCommand::SetTheme(theme) => {
             state.config.theme = theme;
@@ -629,20 +750,23 @@ fn is_active_media_editable(state: &AppState) -> bool {
 }
 
 fn can_navigate_step(state: &AppState, forward: bool) -> bool {
-    if state.directory_len <= 1 {
+    if state.browse_len <= 1 {
         return false;
     }
     if state.config.wrap_navigation {
         return true;
     }
-    match state.directory_index {
-        Some(idx) if forward => idx + 1 < state.directory_len,
+    match state.browse_index {
+        Some(idx) if forward => idx + 1 < state.browse_len,
         Some(idx) => idx > 0,
         None => false,
     }
 }
 
 fn current_effective_dims(state: &AppState) -> Option<(u32, u32)> {
+    if let Some(preview) = &state.preview {
+        return Some((preview.metadata.width, preview.metadata.height));
+    }
     let meta = state.active_media.as_ref()?.metadata()?;
     Some(
         state
@@ -703,10 +827,12 @@ fn execute_pending_action(
         PendingAction::FirstImage => effects.push(AppEffect::NavigateFirst),
         PendingAction::LastImage => effects.push(AppEffect::NavigateLast),
         PendingAction::OpenPath(path) => {
+            state.mode = AppMode::Viewer;
             state.is_loading = true;
             effects.push(AppEffect::LoadPath(path));
         }
         PendingAction::PasteClipboard => {
+            state.mode = AppMode::Viewer;
             effects.push(AppEffect::PasteImageFromClipboard);
         }
         PendingAction::DeleteCurrent => {

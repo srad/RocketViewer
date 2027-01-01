@@ -1,0 +1,12 @@
+<WixLocalization xmlns="http://wixtoolset.org/schemas/v4/wxl" Culture="es-es" Codepage="1252">
+  <String Id="Lcid" Value="3082" />
+  <String Id="Downgrade" Value="Ya hay una versión más reciente de RocketViewer instalada." />
+  <String Id="Media" Value="Archivo multimedia de RocketViewer" />
+  <String Id="Description" Value="Visor de imágenes y vídeos" />
+  <String Id="Uninstall" Value="Desinstalar RocketViewer" />
+  <String Id="Menu" Value="Crear un grupo en Inicio para abrir o desinstalar RocketViewer" />
+  <String Id="Desktop" Value="Crear un acceso directo en el escritorio" />
+  <String Id="Defaults" Value="Elegir RocketViewer como visor predeterminado de imágenes y vídeos" />
+  <String Id="Hint" Value="Al pulsar Finalizar se abrirá la configuración de Windows para elegir los tipos de archivo que se abrirán con RocketViewer." />
+  <String Id="Space" Value="Espacio necesario" />
+</WixLocalization>

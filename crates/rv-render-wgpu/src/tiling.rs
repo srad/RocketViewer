@@ -148,19 +148,20 @@ impl TiledTexturePlanner {
 
         let min_col = (px0 / tile_size).saturating_sub(margin_tiles);
         let min_row = (py0 / tile_size).saturating_sub(margin_tiles);
-        let max_col = ((px1.saturating_sub(1)) / tile_size + margin_tiles).min(plan.cols - 1);
-        let max_row = ((py1.saturating_sub(1)) / tile_size + margin_tiles).min(plan.rows - 1);
-
-        plan.tiles
-            .iter()
-            .copied()
-            .filter(|t| {
-                t.coord.col >= min_col
-                    && t.coord.col <= max_col
-                    && t.coord.row >= min_row
-                    && t.coord.row <= max_row
-            })
-            .collect()
+        let max_col = (px1.saturating_sub(1) / tile_size)
+            .saturating_add(margin_tiles)
+            .min(plan.cols - 1);
+        let max_row = (py1.saturating_sub(1) / tile_size)
+            .saturating_add(margin_tiles)
+            .min(plan.rows - 1);
+        let mut tiles = Vec::new();
+        for row in min_row..=max_row {
+            let start = row as usize * plan.cols as usize;
+            tiles.extend_from_slice(
+                &plan.tiles[start + min_col as usize..=start + max_col as usize],
+            );
+        }
+        tiles
     }
 }
 

@@ -87,6 +87,8 @@ pub enum ImageFormatKind {
     Unknown,
 }
 
+pub const SUPPORTED_VIDEO_EXTENSIONS: &[&str] = &["mp4", "mkv", "webm", "mov", "avi"];
+
 pub const SUPPORTED_IMAGE_EXTENSIONS: &[&str] = &[
     "png", "apng", "jpg", "jpeg", "jpe", "jfif", "webp", "gif", "bmp", "dib", "tif", "tiff", "tga",
     "qoi", "ico", "cur", "hdr", "ppm", "pgm", "pbm", "pnm", "svg", "dng", "cr2", "cr3", "nef",
@@ -116,7 +118,7 @@ impl ImageFormatKind {
             "heic" | "heif" => Self::Heic,
             "avif" => Self::Avif,
             "dng" | "cr2" | "cr3" | "nef" | "arw" | "raf" | "orf" | "rw2" => Self::Raw,
-            "mp4" | "mkv" | "webm" | "mov" | "avi" => Self::Video,
+            video if SUPPORTED_VIDEO_EXTENSIONS.contains(&video) => Self::Video,
             _ => Self::Unknown,
         }
     }
@@ -247,7 +249,7 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 pub struct DecodedImage {
     pub width: u32,
     pub height: u32,
-    pub rgba: Vec<u8>,
+    pub rgba: std::sync::Arc<[u8]>,
     pub metadata: MediaMetadata,
 }
 
@@ -273,7 +275,7 @@ impl DecodedImage {
 pub struct AnimationFrame {
     pub width: u32,
     pub height: u32,
-    pub rgba: Vec<u8>,
+    pub rgba: std::sync::Arc<[u8]>,
     pub delay_ms: u32,
 }
 

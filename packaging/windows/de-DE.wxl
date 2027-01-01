@@ -1,0 +1,12 @@
+<WixLocalization xmlns="http://wixtoolset.org/schemas/v4/wxl" Culture="de-de" Codepage="1252">
+  <String Id="Lcid" Value="1031" />
+  <String Id="Downgrade" Value="Eine neuere Version von RocketViewer ist bereits installiert." />
+  <String Id="Media" Value="RocketViewer-Mediendatei" />
+  <String Id="Description" Value="Bild- und Videobetrachter" />
+  <String Id="Uninstall" Value="RocketViewer deinstallieren" />
+  <String Id="Menu" Value="Startmenügruppe zum Starten und Deinstallieren erstellen" />
+  <String Id="Desktop" Value="Desktopverknüpfung erstellen" />
+  <String Id="Defaults" Value="RocketViewer als Standard-App für Bilder und Videos auswählen" />
+  <String Id="Hint" Value="Nach dem Klick auf „Fertig stellen“ öffnen sich die Windows-Einstellungen. Wählen Sie dort die gewünschten Dateitypen aus." />
+  <String Id="Space" Value="Speicherplatzbedarf" />
+</WixLocalization>

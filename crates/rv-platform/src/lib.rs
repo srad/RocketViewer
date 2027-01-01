@@ -20,6 +20,30 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
+    fn portable_packages_and_linux_launcher_match_the_media_catalogue() {
+        let dir = tempdir().unwrap();
+        let exe = dir.path().join("rocketviewer");
+        assert!(!shell::portable_executable(&exe));
+        for marker in ["RocketViewer.portable", "RocketViewer.AppImage"] {
+            let path = dir.path().join(marker);
+            fs::write(&path, []).unwrap();
+            assert!(shell::portable_executable(&exe));
+            fs::remove_file(path).unwrap();
+        }
+        let mut formats = ImageFormatKind::supported_image_extensions().to_vec();
+        formats.extend_from_slice(rv_domain::media::SUPPORTED_VIDEO_EXTENSIONS);
+        for ext in &formats {
+            assert!(!shell::image_mime_types_for_extensions(&[ext]).is_empty());
+        }
+        let mime = shell::image_mime_types_for_extensions(&formats).join(";");
+        let entry = include_str!("../../../packaging/linux/rocketviewer.desktop");
+        assert!(entry
+            .lines()
+            .any(|line| line == format!("MimeType={mime};")));
+        assert!(entry.lines().any(|line| line == "Icon=rocketviewer"));
+    }
+
+    #[test]
     fn natural_sort_and_navigator_full_lifecycle() {
         let mut names = vec!["photo10.jpg", "photo2.jpg", "Photo1.jpg", "photo01.jpg"];
         names.sort_by(|a, b| natural_cmp(a, b));
@@ -66,7 +90,7 @@ mod tests {
         let img = DecodedImage {
             width: 2,
             height: 2,
-            rgba: vec![255; 16],
+            rgba: [255; 16].into(),
             metadata: MediaMetadata {
                 path: p.clone(),
                 file_size_bytes: 16,
@@ -168,7 +192,7 @@ mod tests {
     fn image_file_association_helpers_and_mock_shell_work_without_touching_os() {
         use shell::{
             image_mime_types_for_extensions, normalize_association_extensions,
-            render_linux_desktop_entry, windows_register_associations_script,
+            render_linux_desktop_entry, DEFAULT_APPS_SCRIPT,
         };
 
         let normalized = normalize_association_extensions(&[
@@ -198,10 +222,10 @@ mod tests {
         assert!(desktop.contains("Exec=\"/opt/Rocket Viewer/rocketviewer\" %f"));
         assert!(desktop.contains("MimeType=image/png;image/jpeg;"));
 
-        let ps = windows_register_associations_script();
-        assert!(ps.contains("HKCU:\\Software\\RegisteredApplications"));
+        let ps = DEFAULT_APPS_SCRIPT;
         assert!(ps.contains("ms-settings:defaultapps?registeredAppUser=RocketViewer"));
-        assert!(ps.contains("SHChangeNotify"));
+        assert!(ps.contains("'ms-settings:defaultapps'"));
+        assert!(!ps.contains("HKCU:"));
 
         let mock = MockPlatformShell::new(false);
         mock.register_image_file_associations(&["png", "jpg"])

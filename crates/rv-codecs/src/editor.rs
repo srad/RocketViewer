@@ -27,36 +27,26 @@ pub fn bake_edits(source: &DecodedImage, stack: &EditStack) -> DomainResult<Deco
 
     let mut width = source.width;
     let mut height = source.height;
-    let mut rgba = source.rgba.clone();
-
-    for op in stack.ops() {
+    if stack.ops().is_empty() {
+        return Ok(source.clone());
+    }
+    // The first operation can borrow the shared pixels directly.
+    let mut rgba = Vec::new();
+    for (index, op) in stack.ops().iter().enumerate() {
         op.validate()?;
-        match *op {
-            EditOp::RotateCw => {
-                (width, height, rgba) = rotate_cw(width, height, &rgba);
-            }
-            EditOp::RotateCcw => {
-                (width, height, rgba) = rotate_ccw(width, height, &rgba);
-            }
-            EditOp::FlipHorizontal => {
-                rgba = flip_horizontal(width, height, &rgba);
-            }
-            EditOp::FlipVertical => {
-                rgba = flip_vertical(width, height, &rgba);
-            }
-            EditOp::Crop(rect) => {
-                (width, height, rgba) = crop_rgba(width, height, &rgba, rect)?;
-            }
+        let input: &[u8] = if index == 0 { &source.rgba } else { &rgba };
+        (width, height, rgba) = match *op {
+            EditOp::RotateCw => rotate_cw(width, height, input),
+            EditOp::RotateCcw => rotate_ccw(width, height, input),
+            EditOp::FlipHorizontal => (width, height, flip_horizontal(width, height, input)),
+            EditOp::FlipVertical => (width, height, flip_vertical(width, height, input)),
+            EditOp::Crop(rect) => crop_rgba(width, height, input, rect)?,
             EditOp::Resize {
-                width: dst_w,
-                height: dst_h,
+                width: w,
+                height: h,
                 ..
-            } => {
-                rgba = resize_rgba_simd(width, height, &rgba, dst_w, dst_h)?;
-                width = dst_w;
-                height = dst_h;
-            }
-        }
+            } => (w, h, resize_rgba_simd(width, height, input, w, h)?),
+        };
     }
 
     let mut metadata = source.metadata.clone();
@@ -67,7 +57,7 @@ pub fn bake_edits(source: &DecodedImage, stack: &EditStack) -> DomainResult<Deco
     Ok(DecodedImage {
         width,
         height,
-        rgba,
+        rgba: rgba.into(),
         metadata,
     })
 }
@@ -207,6 +197,7 @@ pub fn resize_rgba_simd(
 
     let src = FirImageRef::new(src_w, src_h, src_rgba, PixelType::U8x4)
         .map_err(|e| AppError::InvalidEdit(format!("source resize buffer error: {e}")))?;
+    crate::check_size(dst_w, dst_h)?;
     let mut dst = FirImage::new(dst_w, dst_h, PixelType::U8x4);
 
     let filter = if dst_w <= src_w && dst_h <= src_h {

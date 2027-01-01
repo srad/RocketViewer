@@ -1,0 +1,10 @@
+*
+!Cargo.toml
+!Cargo.lock
+!LICENSE-MIT
+!crates/
+!crates/**
+!packaging/
+!packaging/RocketViewer.portable
+!packaging/linux/
+!packaging/linux/**

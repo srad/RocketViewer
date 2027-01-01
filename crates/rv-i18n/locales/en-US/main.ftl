@@ -1,4 +1,7 @@
 app-name = RocketViewer
+file-conflict = File changed outside RocketViewer. Save a copy or reopen it.
+confirm-delete = Move { $name } to the trash?
+overwrite-loss = Overwriting may remove metadata or recompress JPEG pixels.
 app-untitled = RocketViewer
 
 action-prev = Previous
@@ -94,6 +97,11 @@ settings-behavior = Behavior & Export
 settings-wrap-navigation = Wrap folder navigation
 settings-jpeg-quality = JPEG Save Quality
 settings-file-associations = File Associations
+settings-media-files = Images and videos
+settings-windows-associations = Choose which supported images and videos open with RocketViewer in Windows Settings.
+settings-portable-associations = Install RocketViewer to enable file associations.
+action-default-apps = Open Default Apps
+notice-default-apps = Review your file types in Windows Settings.
 settings-default-image-viewer = Supported Image Files
 settings-default-image-viewer-hint = Assign all { $count } supported image formats (PNG, JPEG, WebP, GIF, SVG, RAW, and more) to open with RocketViewer.
 settings-diagnostics = Diagnostics

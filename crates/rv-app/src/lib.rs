@@ -1,5 +1,6 @@
 pub mod cache;
 pub mod controller;
+pub mod latest;
 pub mod library;
 pub mod reducer;
 pub mod state;
@@ -57,7 +58,7 @@ mod tests {
         let img = DecodedImage {
             width: w,
             height: h,
-            rgba,
+            rgba: rgba.into(),
             metadata: MediaMetadata {
                 path: path.to_path_buf(),
                 file_size_bytes: 0,
@@ -83,6 +84,104 @@ mod tests {
             )
             .unwrap();
         std::fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn async_latest_selection_reload_conflict_and_save_copy() {
+        fn wait(ctrl: &mut SessionController, ready: impl Fn(&AppState) -> bool) {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+            while !ready(&ctrl.state) {
+                ctrl.poll_background();
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{:?}",
+                    ctrl.state.last_notice
+                );
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }
+        let dir = tempdir().unwrap();
+        let reg = Arc::new(CodecRegistry::with_defaults());
+        let paths: Vec<_> = (0..4)
+            .map(|i| {
+                let path = dir.path().join(format!("{i}.png"));
+                write_test_png(&reg, &path, 64 + i, 32, [i as u8, 0, 50, 255]);
+                path
+            })
+            .collect();
+        let mut ctrl = SessionController::new(
+            AppConfig::default(),
+            reg.clone(),
+            Box::new(FsDirectoryNavigator::new()),
+            Arc::new(SqliteFavoritesRepo::open_in_memory().unwrap()),
+            Arc::new(MockPlatformShell::new(false)),
+            Box::new(FluentLocalizer::new(Some("en-US")).unwrap()),
+            Box::new(DummyRenderer::default()),
+            None,
+        );
+        ctrl.enable_async(Arc::new(|| {}), || Box::new(FsDirectoryNavigator::new()));
+        for path in &paths {
+            ctrl.dispatch(AppCommand::OpenPath(path.clone()));
+        }
+        wait(&mut ctrl, |s| !s.is_loading && s.directory_len == 4);
+        assert_eq!(ctrl.state.active_path.as_ref(), Some(&paths[3]));
+        ctrl.dispatch(AppCommand::PrevImage);
+        ctrl.dispatch(AppCommand::PrevImage);
+        ctrl.dispatch(AppCommand::RotateRight);
+        assert!(!ctrl.state.edit_stack.is_dirty());
+        wait(&mut ctrl, |s| !s.is_loading);
+        let path = &paths[1];
+        assert_eq!(ctrl.state.active_path.as_ref(), Some(path));
+        write_test_png(&reg, path, 100, 23, [8, 40, 0, 255]);
+        ctrl.apply_fs_event(rv_domain::FsChangeEvent::Modified(path.clone()));
+        wait(&mut ctrl, |s| !s.is_loading);
+        assert_eq!(
+            ctrl.state
+                .active_media
+                .as_ref()
+                .unwrap()
+                .metadata()
+                .unwrap()
+                .width,
+            100
+        );
+        ctrl.dispatch(AppCommand::RotateRight);
+        write_test_png(&reg, path, 2, 2, [0, 40, 0, 255]);
+        let replacement = std::fs::read(path).unwrap();
+        ctrl.apply_fs_event(rv_domain::FsChangeEvent::Modified(path.clone()));
+        assert!(ctrl.state.conflicted && ctrl.state.edit_stack.is_dirty());
+        ctrl.dispatch(AppCommand::NextImage);
+        ctrl.dispatch(AppCommand::ResolveUnsavedGuard(
+            UnsavedDecision::OverwriteOriginal,
+        ));
+        assert!(ctrl.state.guard.is_prompt_open());
+        let copy = dir.path().join("export.png");
+        ctrl.dispatch(AppCommand::ResolveUnsavedGuard(UnsavedDecision::SaveCopy(
+            copy.clone(),
+        )));
+        wait(&mut ctrl, |s| !s.is_saving && !s.is_loading);
+        assert_eq!(std::fs::read(path).unwrap(), replacement);
+        let image = reg.decode_file(&copy).unwrap().primary_image().unwrap();
+        assert_eq!((image.width, image.height), (23, 100));
+        assert_eq!(ctrl.state.active_path.as_ref(), Some(&paths[2]));
+        ctrl.dispatch(AppCommand::SwitchMode(AppMode::Library));
+        write_test_png(&reg, &paths[2], 43, 15, [2, 34, 65, 255]);
+        ctrl.apply_fs_event(rv_domain::FsChangeEvent::Modified(paths[2].clone()));
+        wait(&mut ctrl, |s| {
+            !s.is_loading && !s.library.entries.is_empty()
+        });
+        assert_eq!(ctrl.state.mode, AppMode::Library);
+        assert_eq!(
+            ctrl.state
+                .active_media
+                .as_ref()
+                .unwrap()
+                .metadata()
+                .unwrap()
+                .width,
+            43
+        );
+        assert!(!ctrl.state.conflicted);
     }
 
     #[test]
@@ -174,10 +273,7 @@ mod tests {
         assert_eq!(ctrl.state.directory_len, 3);
 
         ctrl.dispatch(AppCommand::PasteFromClipboard);
-        assert_eq!(
-            ctrl.state.active_path.as_deref(),
-            Some(Path::new("clipboard.png"))
-        );
+        assert_eq!(ctrl.state.active_path.as_deref(), None);
 
         ctrl.dispatch(AppCommand::LibraryOpenFolder(dir.path().to_path_buf()));
         assert_eq!(ctrl.state.mode, AppMode::Library);
@@ -372,7 +468,7 @@ mod tests {
             renamed_path
         );
 
-        // PasteFromClipboard triggers unsaved guard when dirty
+        // An empty clipboard cannot replace the original or clear its edits.
         ctrl.dispatch(AppCommand::RotateRight);
         assert!(ctrl.state.edit_stack.is_dirty());
         ctrl.dispatch(AppCommand::PasteFromClipboard);
@@ -380,6 +476,13 @@ mod tests {
         ctrl.dispatch(AppCommand::ResolveUnsavedGuard(
             UnsavedDecision::DiscardChanges,
         ));
+        assert!(ctrl.state.edit_stack.is_dirty());
+        ctrl.dispatch(AppCommand::CopyToClipboard);
+        ctrl.dispatch(AppCommand::PasteFromClipboard);
+        ctrl.dispatch(AppCommand::ResolveUnsavedGuard(
+            UnsavedDecision::DiscardChanges,
+        ));
+        assert!(ctrl.state.active_path.is_none());
         assert!(!ctrl.state.edit_stack.is_dirty());
 
         // TickAnimation emits UploadAnimationFrame and uploads new frame to renderer;
@@ -403,13 +506,13 @@ mod tests {
                 AnimationFrame {
                     width: 2,
                     height: 2,
-                    rgba: vec![255; 16],
+                    rgba: [255; 16].into(),
                     delay_ms: 40,
                 },
                 AnimationFrame {
                     width: 2,
                     height: 2,
-                    rgba: vec![128; 16],
+                    rgba: [128; 16].into(),
                     delay_ms: 40,
                 },
             ],

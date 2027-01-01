@@ -1,5 +1,5 @@
 PackageIdentifier: srad.RocketViewer
-PackageVersion: 1.0.0
+PackageVersion: 0.1.0
 PackageLocale: en-US
 Publisher: srad
 PackageName: RocketViewer
@@ -9,7 +9,11 @@ PackageUrl: https://github.com/srad/RocketViewer
 Installers:
   - Architecture: x64
     InstallerType: wix
-    InstallerUrl: https://github.com/srad/RocketViewer/releases/download/v1.0.0/RocketViewer-1.0.0-x64.msi
-    InstallerSha256: REPLACE_WITH_RELEASE_MSI_SHA256
+    InstallerUrl: https://github.com/srad/RocketViewer/releases/download/v0.1.0/RocketViewer-0.1.0-windows-x64.msi
+    InstallerSha256: REPLACE_WITH_X64_MSI_SHA256
+  - Architecture: arm64
+    InstallerType: wix
+    InstallerUrl: https://github.com/srad/RocketViewer/releases/download/v0.1.0/RocketViewer-0.1.0-windows-arm64.msi
+    InstallerSha256: REPLACE_WITH_ARM64_MSI_SHA256
 ManifestType: singleton
 ManifestVersion: 1.6.0

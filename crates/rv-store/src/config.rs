@@ -1,11 +1,8 @@
 use rv_domain::{AppError, BackdropMode, DomainResult, ThemeMode};
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File};
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static CONFIG_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -55,7 +52,7 @@ impl Default for AppConfig {
             auto_hide_chrome_ms: 2500,
             library_thumb_size: 256,
             video_default_volume_pct: 80,
-            video_muted: false,
+            video_muted: true,
         }
     }
 }
@@ -116,56 +113,14 @@ impl TomlConfigStore {
         let serialized = toml::to_string_pretty(config)
             .map_err(|e| AppError::Storage(format!("failed to serialize config: {e}")))?;
 
-        let file_name = self
-            .path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("config.toml");
-        let pid = std::process::id();
-        let seq = CONFIG_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp = parent.join(format!(".{file_name}.{pid}.{seq}.rvtmp"));
-
-        let write_res = (|| -> std::io::Result<()> {
-            let mut f = File::create(&tmp)?;
-            f.write_all(serialized.as_bytes())?;
-            f.sync_all()?;
-            Ok(())
-        })();
-
-        if let Err(e) = write_res {
-            let _ = fs::remove_file(&tmp);
-            return Err(AppError::Io {
-                path: self.path.clone(),
-                reason: e.to_string(),
-            });
-        }
-
-        if let Err(first_err) = fs::rename(&tmp, &self.path) {
-            if self.path.exists() {
-                let bak = parent.join(format!(".{file_name}.{pid}.{seq}.rvbak"));
-                if fs::rename(&self.path, &bak).is_ok() {
-                    match fs::rename(&tmp, &self.path) {
-                        Ok(()) => {
-                            let _ = fs::remove_file(&bak);
-                            return Ok(());
-                        }
-                        Err(replace_err) => {
-                            let _ = fs::rename(&bak, &self.path);
-                            let _ = fs::remove_file(&tmp);
-                            return Err(AppError::Io {
-                                path: self.path.clone(),
-                                reason: replace_err.to_string(),
-                            });
-                        }
-                    }
-                }
-            }
-            let _ = fs::remove_file(&tmp);
-            return Err(AppError::Io {
-                path: self.path.clone(),
-                reason: first_err.to_string(),
-            });
-        }
+        let fail = |e: std::io::Error| AppError::Io {
+            path: self.path.clone(),
+            reason: e.to_string(),
+        };
+        let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(fail)?;
+        tmp.write_all(serialized.as_bytes()).map_err(fail)?;
+        tmp.as_file().sync_all().map_err(fail)?;
+        tmp.persist(&self.path).map_err(|e| fail(e.error))?;
         Ok(())
     }
 }

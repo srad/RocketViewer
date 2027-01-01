@@ -1,0 +1,7 @@
+RocketViewer uses libmpv for video and audio playback.
+Runtime package: Endpne.LibMPV.Windows 0.41.0
+https://www.nuget.org/packages/Endpne.LibMPV.Windows/0.41.0
+Project and upstream sources: https://github.com/mpv-player/mpv
+The package metadata declares LGPL-2.1-or-later.
+https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html
+The dynamically loaded runtime can be replaced with a compatible libmpv 2 build.

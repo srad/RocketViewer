@@ -1,7 +1,14 @@
+#![cfg_attr(
+    all(windows, feature = "rune-ui", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
+
 mod cli;
 #[cfg(feature = "rune-ui")]
 mod icons;
 mod paths;
+#[cfg(feature = "rune-ui")]
+mod playback;
 mod rune_compat;
 mod self_test;
 #[cfg(feature = "rune-ui")]
@@ -12,20 +19,28 @@ use cli::CliArgs;
 use paths::AppPaths;
 use rv_app::{AppCommand, SessionController};
 use rv_codecs::CodecRegistry;
-#[cfg(feature = "rune-ui")]
-use rv_domain::ThumbnailCache;
 use rv_domain::{FavoritesRepository, PlatformShell, ViewportRenderer};
 use rv_i18n::FluentLocalizer;
 use rv_logging::{init_logging, LoggingConfig};
 use rv_platform::{FsDirectoryNavigator, SystemPlatformShell};
 #[cfg(not(feature = "rune-ui"))]
 use rv_render_wgpu::SoftwareReferenceRenderer;
-use rv_store::{SqliteFavoritesRepo, TomlConfigStore};
+use rv_store::TomlConfigStore;
 use std::process::ExitCode;
 use std::sync::Arc;
 
 fn main() -> ExitCode {
     let args = CliArgs::parse();
+    #[cfg(windows)]
+    if args.choose_defaults {
+        return match rv_platform::shell::open_default_apps() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
 
     if args.self_test {
         return match self_test::run_self_test() {
@@ -77,12 +92,17 @@ fn main() -> ExitCode {
     .expect("embedded Fluent bundles are valid");
     localizer.set_pseudo_mode(args.pseudo_l10n);
 
-    let codecs = Arc::new(CodecRegistry::with_defaults());
-    let favorites_repo = Arc::new(
-        SqliteFavoritesRepo::open(&app_paths.library_db)
-            .or_else(|_| SqliteFavoritesRepo::open_in_memory())
-            .expect("SQLite repository initialization"),
-    );
+    let codecs = CodecRegistry::with_defaults();
+    #[cfg(feature = "rune-ui")]
+    let codecs = {
+        let mut registry = codecs;
+        registry.register_video_decoder(Arc::new(playback::Probe));
+        registry
+    };
+    let codecs = Arc::new(codecs);
+    let favorites_repo = Arc::new(rv_store::favorites::DeferredLibrary::new(
+        app_paths.library_db.clone(),
+    ));
 
     #[cfg(feature = "rune-ui")]
     let (renderer_box, shared_frame): (
@@ -109,6 +129,18 @@ fn main() -> ExitCode {
     .with_log_dir(app_paths.log_dir.clone())
     .with_data_dir(app_paths.data_dir.clone());
 
+    #[cfg(feature = "rune-ui")]
+    if !args.info {
+        rune_compat::native::launch_rune_window(
+            controller,
+            shared_frame,
+            codecs,
+            favorites_repo,
+            args.file,
+        );
+        return ExitCode::SUCCESS;
+    }
+
     if let Some(target) = args.file {
         if target.is_dir() {
             controller.dispatch(AppCommand::LibraryOpenFolder(target));
@@ -129,21 +161,14 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    #[cfg(feature = "rune-ui")]
-    {
-        let thumb_cache: Arc<dyn ThumbnailCache> = favorites_repo;
-        rune_compat::native::launch_rune_window(controller, shared_frame, codecs, thumb_cache);
-        ExitCode::SUCCESS
-    }
-
     #[cfg(not(feature = "rune-ui"))]
     {
         println!("RocketViewer v{}", env!("CARGO_PKG_VERSION"));
         println!("Title:  {}", controller.state.window_title());
         println!("Footer: {}", controller.format_footer_summary());
         rune_compat::print_rune_enable_hint();
-        ExitCode::SUCCESS
     }
+    ExitCode::SUCCESS
 }
 
 #[cfg(test)]

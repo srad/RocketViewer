@@ -1,4 +1,6 @@
-use crate::cache::PrefetchCoordinator;
+use crate::cache::{FileFingerprint, PrefetchCoordinator, Wake};
+use crate::latest::Latest;
+use crate::library::LibraryState;
 use crate::reducer::reduce;
 use crate::state::{AppCommand, AppEffect, AppState};
 use rv_codecs::{bake_edits, compute_histogram_rgba, CodecRegistry};
@@ -25,6 +27,18 @@ pub struct SessionController {
     log_dir: Option<PathBuf>,
     data_dir: Option<PathBuf>,
     prefetch: PrefetchCoordinator,
+    fingerprint: Option<FileFingerprint>,
+    new_nav: Option<fn() -> Box<dyn DirectoryNavigator>>,
+    scan: Latest<DomainResult<Box<dyn DirectoryNavigator>>>,
+    library_scan: Latest<DomainResult<LibraryState>>,
+    histogram: Latest<DomainResult<rv_domain::HistogramData>>,
+    saving: Latest<AppCommand>,
+    direction: isize,
+    favorite: Latest<(PathBuf, bool)>,
+    clipboard_pending: bool,
+    pub video_frame: Option<DecodedImage>,
+    pub library_busy: bool,
+    preferences: Latest<(bool, bool)>,
 }
 
 impl std::fmt::Debug for SessionController {
@@ -50,8 +64,8 @@ impl SessionController {
         config_store: Option<TomlConfigStore>,
     ) -> Self {
         let budget_bytes = config.prefetch_budget_mb.saturating_mul(1024 * 1024);
-        let os_dark = shell.system_theme_is_dark();
-        let reduced_motion = shell.reduced_motion_enabled();
+        let os_dark = false;
+        let reduced_motion = false;
         let active_locale = localizer.active_locale().to_string();
         let state = AppState::new(config, active_locale, os_dark, reduced_motion);
         let prefetch = PrefetchCoordinator::new(Arc::clone(&codecs), budget_bytes);
@@ -66,7 +80,19 @@ impl SessionController {
             config_store,
             log_dir: None,
             data_dir: None,
+            library_busy: false,
+            preferences: Latest::default(),
             prefetch,
+            fingerprint: None,
+            new_nav: None,
+            scan: Latest::default(),
+            library_scan: Latest::default(),
+            histogram: Latest::default(),
+            saving: Latest::default(),
+            direction: 1,
+            favorite: Latest::default(),
+            clipboard_pending: false,
+            video_frame: None,
         }
     }
 
@@ -94,9 +120,6 @@ impl SessionController {
 
     pub fn current_directory(&self) -> Option<PathBuf> {
         let active = self.state.active_path.as_deref()?;
-        if active == Path::new("clipboard.png") {
-            return None;
-        }
         active
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -107,17 +130,55 @@ impl SessionController {
     pub fn apply_fs_event(&mut self, event: FsChangeEvent) {
         match &event {
             FsChangeEvent::Modified(p) | FsChangeEvent::Deleted(p) => {
-                self.prefetch.cache_mut().invalidate(p);
+                self.prefetch.invalidate(p);
             }
             FsChangeEvent::Renamed { from, to } => {
-                self.prefetch.cache_mut().invalidate(from);
-                self.prefetch.cache_mut().invalidate(to);
+                self.prefetch.invalidate(from);
+                self.prefetch.invalidate(to);
             }
-            FsChangeEvent::Created(_) => {}
+            FsChangeEvent::Created(p) => self.prefetch.invalidate(p),
         }
         self.navigator.apply_fs_event(&event);
-        self.state.directory_index = self.navigator.current_index();
+        self.state.browse_index = self.navigator.current_index();
+        self.state.browse_len = self.navigator.len();
+        let Some(active) = self.state.active_path.clone() else {
+            return;
+        };
+        self.state.directory_index = self.navigator.entries().iter().position(|p| p == &active);
         self.state.directory_len = self.navigator.len();
+        let affected = match event {
+            FsChangeEvent::Renamed { from, to } if from == active => Some(to),
+            FsChangeEvent::Renamed { to, .. } if to == active => Some(active.clone()),
+            FsChangeEvent::Modified(p) | FsChangeEvent::Deleted(p) | FsChangeEvent::Created(p)
+                if p == active =>
+            {
+                Some(active.clone())
+            }
+            _ => None,
+        };
+        if let Some(path) = affected {
+            if self.state.is_saving
+                || (path == active && FileFingerprint::from_path(&path) == self.fingerprint)
+            {
+                return;
+            }
+            self.state.conflicted = true;
+            if self.state.edit_stack.is_dirty()
+                || self.state.is_loading
+                || self.state.confirming_delete
+                || !path.is_file()
+            {
+                self.state.last_notice = Some(crate::StatusNotice {
+                    is_error: true,
+                    message_key: "file-conflict".into(),
+                    detail: None,
+                });
+            } else {
+                let mode = self.state.mode;
+                self.dispatch(AppCommand::OpenPath(path));
+                self.state.mode = mode;
+            }
+        }
     }
 
     pub fn dispatch(&mut self, initial_cmd: AppCommand) {
@@ -125,15 +186,130 @@ impl SessionController {
         queue.push_back(initial_cmd);
 
         while let Some(cmd) = queue.pop_front() {
+            if let AppCommand::SaveCompleted {
+                saved_path,
+                overwrote_original: true,
+                ..
+            } = &cmd
+            {
+                self.fingerprint = FileFingerprint::from_path(saved_path);
+            }
+            let pasted = self.clipboard_pending && matches!(cmd, AppCommand::MediaLoaded { .. });
             let effects = reduce(&mut self.state, cmd);
+            if pasted {
+                self.clipboard_pending = false;
+                self.state.active_path = None;
+                self.state.directory_index = None;
+                self.state.directory_len = 0;
+                self.state.browse_index = None;
+                self.state.browse_len = 0;
+            }
             for effect in effects {
                 self.execute_effect(effect, &mut queue);
             }
         }
     }
 
-    pub fn poll_background(&mut self) {
-        let _ = self.prefetch.drain_completions();
+    pub fn is_async(&self) -> bool {
+        self.prefetch.wake.is_some()
+    }
+    pub fn pick_guard_copy(&self) -> DomainResult<Option<PathBuf>> {
+        let path = self
+            .state
+            .active_path
+            .as_deref()
+            .unwrap_or(Path::new("clipboard.png"));
+        self.shell
+            .pick_save_path(&rv_codecs::suggest_copy_path(path))
+    }
+    pub fn enable_async(&mut self, wake: Wake, new_nav: fn() -> Box<dyn DirectoryNavigator>) {
+        if self.prefetch.wake.is_some() {
+            let shell = self.shell.clone();
+            self.preferences.submit(wake.clone(), move || {
+                (shell.system_theme_is_dark(), shell.reduced_motion_enabled())
+            });
+        }
+        self.new_nav = Some(new_nav);
+        self.prefetch.wake = Some(wake);
+    }
+
+    pub fn poll_background(&mut self) -> bool {
+        let mut changed = false;
+        if let Some((dark, motion)) = self.preferences.take() {
+            self.state.os_is_dark = dark;
+            self.state.reduced_motion = motion;
+            changed = true;
+        }
+        if let Some(cmd) = self.saving.take() {
+            if let AppCommand::SaveCompleted { saved_path, .. } = &cmd {
+                self.prefetch.invalidate(saved_path);
+            }
+            self.dispatch(cmd);
+            changed = true;
+        }
+        while let Ok((id, image)) = self.prefetch.previews.try_recv() {
+            if self.state.is_loading && id == self.prefetch.current_generation() {
+                self.state.zoom.reset_fit();
+                self.state.preview = Some(image);
+                changed = true;
+            }
+        }
+        for msg in self.prefetch.drain_completions() {
+            self.finish_load(msg.path, msg.result, msg.fingerprint);
+            changed = true;
+        }
+        if !self.state.is_loading {
+            if let Some(scan) = self.scan.take() {
+                match scan {
+                    Ok(nav) if nav.current_path() == self.state.active_path.as_deref() => {
+                        self.navigator = nav;
+                        self.state.browse_index = self.navigator.current_index();
+                        self.state.browse_len = self.navigator.len();
+                        self.state.directory_index = self.state.browse_index;
+                        self.state.directory_len = self.state.browse_len;
+                        self.prefetch_neighbors();
+                    }
+                    Err(e) => self.dispatch(AppCommand::ActionFailed(e)),
+                    _ => {}
+                }
+                changed = true;
+            }
+        }
+        if let Some(result) = self.library_scan.take() {
+            self.library_busy = false;
+            match result {
+                Ok(mut lib) => {
+                    lib.search_query = self.state.library.search_query.clone();
+                    lib.favorites_only = self.state.library.favorites_only;
+                    lib.revision = self.state.library.revision.wrapping_add(1);
+                    if lib.sort_by != self.state.library.sort_by {
+                        lib.sort_by = self.state.library.sort_by;
+                        lib.apply_sort();
+                    } else {
+                        lib.reindex();
+                    }
+                    self.state.library = lib;
+                }
+                Err(e) => self.dispatch(AppCommand::ActionFailed(e)),
+            }
+            changed = true;
+        }
+        if let Some((path, fav)) = self.favorite.take() {
+            if self.state.active_path.as_ref() == Some(&path) {
+                self.state.is_favorite = fav;
+                changed = true;
+            }
+        }
+        if let Some(hist) = self.histogram.take() {
+            if self.state.is_inspector_open {
+                match hist {
+                    Ok(h) => self.state.active_histogram = Some(h),
+                    Err(e) => self.dispatch(AppCommand::ActionFailed(e)),
+                }
+                changed = true;
+            }
+        }
+        changed
     }
 
     pub fn format_zoom_label(&self) -> String {
@@ -199,6 +375,9 @@ impl SessionController {
     }
 
     fn current_frame_image(&self) -> Option<DecodedImage> {
+        if let Some(frame) = &self.video_frame {
+            return Some(frame.clone());
+        }
         self.state
             .active_media
             .as_ref()
@@ -209,11 +388,13 @@ impl SessionController {
         match effect {
             AppEffect::LoadPath(path) => self.load_path_now(&path, queue),
             AppEffect::NavigateNext { wrap } => {
+                self.direction = 1;
                 if let Some(next) = self.navigator.next_path(wrap) {
                     self.load_path_now(&next, queue);
                 }
             }
             AppEffect::NavigatePrev { wrap } => {
+                self.direction = -1;
                 if let Some(prev) = self.navigator.prev_path(wrap) {
                     self.load_path_now(&prev, queue);
                 }
@@ -229,6 +410,7 @@ impl SessionController {
                 }
             }
             AppEffect::PersistFavoriteToggle(path) => {
+                self.favorite.cancel();
                 match self.favorites.toggle_favorite(&path, None) {
                     Ok(val) => queue.push_back(AppCommand::FavoriteUpdated(val)),
                     Err(e) => queue.push_back(AppCommand::ActionFailed(e)),
@@ -239,7 +421,59 @@ impl SessionController {
                 overwrite_original,
                 pending_next,
             } => {
-                let res = self.perform_save(&target_path, overwrite_original);
+                let codecs = self.codecs.clone();
+                let source = self.current_frame_image();
+                let original = self.state.active_path.clone();
+                let fp = self.fingerprint;
+                let stack = self.state.edit_stack.clone();
+                let quality = self.state.config.jpeg_save_quality;
+                let target = target_path.clone();
+                let save = move || -> DomainResult<()> {
+                    let img = source.ok_or_else(|| AppError::InvalidEdit("No image".into()))?;
+                    if !overwrite_original
+                        && original.as_ref().is_some_and(|p| {
+                            p == &target || same_file::is_same_file(p, &target).unwrap_or(false)
+                        })
+                    {
+                        return Err(AppError::InvalidEdit(
+                            "Choose a different file for a copy".into(),
+                        ));
+                    }
+                    codecs.save_checked(
+                        &img,
+                        &stack,
+                        &target,
+                        overwrite_original,
+                        quality,
+                        || {
+                            if overwrite_original {
+                                verify_source(&target, fp)?;
+                            }
+                            Ok(())
+                        },
+                    )?;
+                    Ok(())
+                };
+                if let Some(w) = self.prefetch.wake.clone() {
+                    self.state.is_saving = true;
+                    self.saving.submit(w, move || {
+                        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(save))
+                            .unwrap_or_else(|_| Err(AppError::InvalidEdit("Encoder failed".into())))
+                        {
+                            Ok(()) => AppCommand::SaveCompleted {
+                                saved_path: target_path,
+                                overwrote_original: overwrite_original,
+                                pending_next,
+                            },
+                            Err(error) => AppCommand::SaveFailed {
+                                error,
+                                pending_next,
+                            },
+                        }
+                    });
+                    return;
+                }
+                let res = save();
                 match res {
                     Ok(()) => {
                         self.prefetch.cache_mut().invalidate(&target_path);
@@ -288,13 +522,20 @@ impl SessionController {
                     Err(e) => queue.push_back(AppCommand::ActionFailed(e)),
                 }
             }
-            AppEffect::TrashCurrentFile(path) => match self.shell.trash_file(&path) {
+            AppEffect::TrashCurrentFile(path) => match verify_source(&path, self.fingerprint)
+                .and_then(|_| self.shell.trash_file(&path))
+            {
                 Ok(()) => {
                     self.prefetch.cache_mut().invalidate(&path);
-                    let next_path = self.navigator.remove_current_and_advance();
-                    if next_path.is_none() {
-                        self.renderer.clear_image();
-                    }
+                    let in_directory = self.navigator.entries().contains(&path);
+                    self.navigator.apply_fs_event(&FsChangeEvent::Deleted(path));
+                    let next_path = self
+                        .navigator
+                        .current_path()
+                        .filter(|_| in_directory)
+                        .map(Path::to_owned);
+                    self.renderer.clear_image();
+                    self.video_frame = None;
                     queue.push_back(AppCommand::DeleteCompleted {
                         next_path,
                         directory_index: self.navigator.current_index(),
@@ -306,7 +547,9 @@ impl SessionController {
             AppEffect::RenameFile { from, to } => {
                 let from_canonical = fs::canonicalize(&from).unwrap_or_else(|_| from.clone());
                 let was_fav = self.favorites.is_favorite(&from).unwrap_or(false);
-                match self.shell.rename_file(&from, &to) {
+                match verify_source(&from, self.fingerprint)
+                    .and_then(|_| self.shell.rename_file(&from, &to))
+                {
                     Ok(()) => {
                         self.prefetch.cache_mut().invalidate(&from);
                         self.prefetch.cache_mut().invalidate(&to);
@@ -321,6 +564,9 @@ impl SessionController {
                         self.state.active_path = Some(to.clone());
                         self.state.directory_index = self.navigator.current_index();
                         self.state.directory_len = self.navigator.len();
+                        self.state.browse_index = self.state.directory_index;
+                        self.state.browse_len = self.state.directory_len;
+                        self.fingerprint = FileFingerprint::from_path(&to);
                         if let Some(active) = self.state.active_media.take() {
                             let mut updated = (*active).clone();
                             match &mut updated {
@@ -363,6 +609,10 @@ impl SessionController {
             }
             AppEffect::PasteImageFromClipboard => match self.shell.read_image_from_clipboard() {
                 Ok(Some(mut img)) => {
+                    self.prefetch.advance_generation();
+                    self.scan.cancel();
+                    self.video_frame = None;
+                    self.clipboard_pending = true;
                     let path = PathBuf::from("clipboard.png");
                     img.metadata.path = path.clone();
                     let _ = self.renderer.upload_image(&img);
@@ -406,6 +656,14 @@ impl SessionController {
             }
             AppEffect::ComputeHistogram => {
                 if let Some(primary) = self.current_frame_image() {
+                    if let Some(w) = self.prefetch.wake.clone() {
+                        self.state.active_histogram = None;
+                        let stack = self.state.edit_stack.clone();
+                        self.histogram.submit(w, move || {
+                            bake_edits(&primary, &stack).map(|i| compute_histogram_rgba(&i.rgba))
+                        });
+                        return;
+                    }
                     let target = if self.state.edit_stack.is_dirty() {
                         bake_edits(&primary, &self.state.edit_stack).unwrap_or(primary)
                     } else {
@@ -426,13 +684,28 @@ impl SessionController {
                 }
             }
             AppEffect::RefreshVideoFrame(ts_ms) => {
+                if self.is_async() {
+                    return;
+                }
                 if let Some(path) = self.state.active_path.clone() {
                     if let Ok(frame_img) = self.codecs.decode_video_frame_rgba(&path, ts_ms) {
                         let _ = self.renderer.upload_image(&frame_img);
+                        self.video_frame = Some(frame_img);
                     }
                 }
             }
             AppEffect::ScanLibraryFolder(folder) => {
+                if let Some(w) = self.prefetch.wake.clone() {
+                    self.library_busy = true;
+                    let favorites = self.favorites.clone();
+                    let mut lib = LibraryState::new(self.state.library.thumb_max_side);
+                    lib.sort_by = self.state.library.sort_by;
+                    self.library_scan.submit(w, move || {
+                        lib.scan_folder(&folder, favorites.as_ref())?;
+                        Ok(lib)
+                    });
+                    return;
+                }
                 if let Err(e) = self
                     .state
                     .library
@@ -462,74 +735,129 @@ impl SessionController {
     }
 
     fn load_path_now(&mut self, path: &Path, queue: &mut VecDeque<AppCommand>) {
-        let _ = self.prefetch.drain_completions();
-        let _ = self.prefetch.advance_generation();
-
-        let decoded_res = if let Some(cached) = self.prefetch.cache_mut().get(path) {
-            Ok(cached)
+        let absolute = std::path::absolute(path).unwrap_or_else(|_| path.into());
+        let path = absolute.as_path();
+        self.state.preview = None;
+        self.state.is_loading = true;
+        self.histogram.cancel();
+        if self.navigator.current_path() != Some(path) {
+            if let (Some(w), Some(make)) = (self.prefetch.wake.clone(), self.new_nav) {
+                let target = path.to_owned();
+                self.state.browse_index = None;
+                self.state.browse_len = 0;
+                self.scan.submit(w, move || {
+                    let mut nav = make();
+                    nav.open_file(&target)?;
+                    Ok(nav)
+                });
+            } else {
+                let _ = self.navigator.open_file(path);
+            }
         } else {
-            self.codecs.decode_file(path).map(|content| {
-                let arc = Arc::new(content);
+            self.state.browse_index = self.navigator.current_index();
+            self.state.browse_len = self.navigator.len();
+        }
+        if self.prefetch.wake.is_some() {
+            self.prefetch.request_active(path.into());
+            return;
+        }
+        self.prefetch.advance_generation();
+        self.prefetch.drain_completions();
+        let fp = FileFingerprint::from_path(path);
+        let result = if let Some(hit) = self.prefetch.cache_mut().get(path) {
+            Ok(hit)
+        } else {
+            self.codecs.decode_file(path).map(|media| {
+                let media = Arc::new(media);
                 self.prefetch
                     .cache_mut()
-                    .insert(path.to_path_buf(), Arc::clone(&arc));
-                arc
+                    .insert_with_fingerprint(path.into(), media.clone(), fp);
+                media
             })
         };
+        let cmd = self.loaded_command(path.into(), result, fp);
+        queue.push_back(cmd);
+    }
 
-        let (nav_idx, nav_len) = if self.navigator.current_path() == Some(path) {
+    fn finish_load(
+        &mut self,
+        path: PathBuf,
+        result: DomainResult<Arc<MediaContent>>,
+        fp: Option<FileFingerprint>,
+    ) {
+        let cmd = self.loaded_command(path, result, fp);
+        self.dispatch(cmd);
+    }
+    fn loaded_command(
+        &mut self,
+        path: PathBuf,
+        result: DomainResult<Arc<MediaContent>>,
+        fp: Option<FileFingerprint>,
+    ) -> AppCommand {
+        let result = result.and_then(|m| {
+            if let Some(image) = m.primary_image() {
+                self.renderer.upload_image(&image)?;
+            } else {
+                self.renderer.clear_image();
+            }
+            Ok(m)
+        });
+        let content = match result {
+            Ok(m) => m,
+            Err(error) => {
+                if let Some(active) = self.state.active_path.as_deref() {
+                    if self.navigator.current_path() != Some(active) {
+                        self.state.browse_index = self.navigator.current_index();
+                        self.state.browse_len = self.navigator.len();
+                    }
+                }
+                return AppCommand::MediaLoadFailed { path, error };
+            }
+        };
+        self.video_frame = None;
+        self.fingerprint = fp;
+        let is_favorite = if let Some(w) = self.prefetch.wake.clone() {
+            let repo = self.favorites.clone();
+            let p = path.clone();
+            self.favorite.submit(w, move || {
+                let value = repo.is_favorite(&p).unwrap_or(false);
+                (p, value)
+            });
+            false
+        } else {
+            self.favorites.is_favorite(&path).unwrap_or(false)
+        };
+        let (directory_index, directory_len) = if self.navigator.current_path() == Some(&path) {
+            self.prefetch_neighbors();
             (
-                self.navigator.current_index().unwrap_or(0),
+                self.navigator.current_index().unwrap_or_default(),
                 self.navigator.len(),
             )
         } else {
-            let idx = self.navigator.open_file(path).unwrap_or(0);
-            (idx, self.navigator.len())
+            (0, 1)
         };
-
-        match decoded_res {
-            Ok(content) => {
-                if let Some(primary) = content.primary_image() {
-                    let _ = self.renderer.upload_image(&primary);
-                }
-                let is_fav = self.favorites.is_favorite(path).unwrap_or(false);
-                queue.push_back(AppCommand::MediaLoaded {
-                    path: path.to_path_buf(),
-                    content,
-                    directory_index: nav_idx,
-                    directory_len: nav_len,
-                    is_favorite: is_fav,
-                });
-
-                let wrap = self.state.config.wrap_navigation;
-                let neighbors: Vec<PathBuf> = [1, -1, 2, -2, 3]
-                    .into_iter()
-                    .filter_map(|offset| self.navigator.path_at_offset(offset, wrap))
-                    .filter(|p| p != path)
-                    .collect();
-                self.prefetch.schedule_prefetch(neighbors);
-            }
-            Err(error) => {
-                queue.push_back(AppCommand::MediaLoadFailed {
-                    path: path.to_path_buf(),
-                    error,
-                });
-            }
+        AppCommand::MediaLoaded {
+            path,
+            content,
+            directory_index,
+            directory_len,
+            is_favorite,
         }
     }
-
-    fn perform_save(&self, target_path: &Path, overwrite_original: bool) -> DomainResult<()> {
-        let primary = self
-            .current_frame_image()
-            .ok_or_else(|| AppError::InvalidEdit("no active image to save".into()))?;
-        let _ = self.codecs.save_edited_image(
-            &primary,
-            &self.state.edit_stack,
-            target_path,
-            overwrite_original,
-            self.state.config.jpeg_save_quality,
-        )?;
-        Ok(())
+    fn prefetch_neighbors(&mut self) {
+        let wrap = self.state.config.wrap_navigation;
+        let neighbors = [1, -1, 2, 3, -2]
+            .into_iter()
+            .filter_map(|n| self.navigator.path_at_offset(n * self.direction, wrap))
+            .filter(|p| {
+                Some(p.as_path()) != self.navigator.current_path()
+                    && !p
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| ImageFormatKind::from_extension(e).is_video())
+            })
+            .collect();
+        self.prefetch.schedule_prefetch(neighbors);
     }
 
     fn export_persistent_png(&self, filename: &str) -> DomainResult<PathBuf> {
@@ -559,4 +887,14 @@ impl SessionController {
         rv_codecs::write_atomic(&out_path, &bytes)?;
         Ok(out_path)
     }
+}
+
+fn verify_source(path: &Path, fp: Option<FileFingerprint>) -> DomainResult<()> {
+    if fp.is_none() || FileFingerprint::from_path(path) != fp {
+        return Err(AppError::Io {
+            path: path.into(),
+            reason: "File changed. Use Save a Copy.".into(),
+        });
+    }
+    Ok(())
 }

@@ -88,6 +88,11 @@ pub fn image_mime_types_for_extensions(extensions: &[&str]) -> Vec<&'static str>
             "raf" => &["image/x-fuji-raf"],
             "orf" => &["image/x-olympus-orf"],
             "rw2" => &["image/x-panasonic-rw2"],
+            "mp4" => &["video/mp4"],
+            "mkv" => &["video/x-matroska"],
+            "webm" => &["video/webm"],
+            "mov" => &["video/quicktime"],
+            "avi" => &["video/x-msvideo"],
             _ => &[],
         };
         for &mime in mimes {
@@ -116,71 +121,61 @@ pub fn render_linux_desktop_entry(exe_path: &Path, mime_types: &[&str]) -> Strin
          Comment=Fast GPU-accelerated image viewer and non-destructive editor\n\
          Exec=\"{escaped_exe}\" %f\n\
          Terminal=false\n\
+         Icon=rocketviewer\n\
          Categories=Graphics;Viewer;\n\
          MimeType={mime_list}\n"
     )
 }
 
-pub fn windows_register_associations_script() -> &'static str {
-    r#"$ErrorActionPreference = 'Stop'
-$progId = 'RocketViewer.Image'
-$exePath = $env:RV_EXE_PATH
-$exeName = $env:RV_EXE_NAME
-$exts = @($env:RV_IMAGE_EXTS -split ';' | Where-Object { $_ -match '^\.[a-z0-9]+$' })
-if ([string]::IsNullOrWhiteSpace($exePath) -or $exts.Count -eq 0) {
-    throw 'Missing executable path or supported image extensions'
+pub fn portable_executable(exe: &Path) -> bool {
+    exe.with_file_name("RocketViewer.portable").is_file()
+        || exe.with_file_name("RocketViewer.AppImage").is_file()
 }
 
-$progKey = "HKCU:\Software\Classes\$progId"
-New-Item -Path "$progKey\DefaultIcon" -Force | Out-Null
-New-Item -Path "$progKey\shell\open\command" -Force | Out-Null
-New-Item -Path "$progKey\Application" -Force | Out-Null
-Set-ItemProperty -LiteralPath $progKey -Name '(Default)' -Value 'RocketViewer Image'
-Set-ItemProperty -LiteralPath "$progKey\DefaultIcon" -Name '(Default)' -Value "`"$exePath`",0"
-Set-ItemProperty -LiteralPath "$progKey\shell\open\command" -Name '(Default)' -Value "`"$exePath`" `"%1`""
-Set-ItemProperty -LiteralPath "$progKey\Application" -Name 'ApplicationName' -Value 'RocketViewer'
-Set-ItemProperty -LiteralPath "$progKey\Application" -Name 'ApplicationDescription' -Value 'Fast GPU-accelerated image viewer and non-destructive editor'
-
-$hasAppKey = -not [string]::IsNullOrWhiteSpace($exeName)
-if ($hasAppKey) {
-    $appKey = "HKCU:\Software\Classes\Applications\$exeName"
-    New-Item -Path "$appKey\shell\open\command" -Force | Out-Null
-    New-Item -Path "$appKey\SupportedTypes" -Force | Out-Null
-    Set-ItemProperty -LiteralPath $appKey -Name 'FriendlyAppName' -Value 'RocketViewer'
-    Set-ItemProperty -LiteralPath "$appKey\shell\open\command" -Name '(Default)' -Value "`"$exePath`" `"%1`""
+pub fn is_portable() -> bool {
+    static PORTABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PORTABLE.get_or_init(|| std::env::current_exe().is_ok_and(|exe| portable_executable(&exe)))
 }
 
-$capKey = 'HKCU:\Software\RocketViewer\Capabilities'
-$assocKey = "$capKey\FileAssociations"
-New-Item -Path $assocKey -Force | Out-Null
-Set-ItemProperty -LiteralPath $capKey -Name 'ApplicationName' -Value 'RocketViewer'
-Set-ItemProperty -LiteralPath $capKey -Name 'ApplicationDescription' -Value 'Fast GPU-accelerated image viewer and non-destructive editor'
-
-foreach ($ext in $exts) {
-    Set-ItemProperty -LiteralPath $assocKey -Name $ext -Value $progId
-    $extKey = "HKCU:\Software\Classes\$ext"
-    New-Item -Path "$extKey\OpenWithProgids" -Force | Out-Null
-    Set-ItemProperty -LiteralPath $extKey -Name '(Default)' -Value $progId
-    Set-ItemProperty -LiteralPath "$extKey\OpenWithProgids" -Name $progId -Value ''
-    if ($hasAppKey) {
-        Set-ItemProperty -LiteralPath "HKCU:\Software\Classes\Applications\$exeName\SupportedTypes" -Name $ext -Value ''
+// Only the MSI owns the registration. Windows always asks the user to select defaults.
+#[cfg(windows)]
+pub fn open_default_apps() -> DomainResult<()> {
+    if is_portable() {
+        return Err(portable_association_error());
+    }
+    let mut command = Command::new("powershell.exe");
+    let status = configure_hidden_command(&mut command)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            DEFAULT_APPS_SCRIPT,
+        ])
+        .status();
+    match status {
+        Ok(code) if code.success() => Ok(()),
+        result => Err(AppError::OsActionFailed {
+            action: "open_default_apps".into(),
+            reason: format!("Could not open Default Apps: {result:?}"),
+        }),
     }
 }
 
-New-Item -Path 'HKCU:\Software\RegisteredApplications' -Force | Out-Null
-Set-ItemProperty -LiteralPath 'HKCU:\Software\RegisteredApplications' -Name 'RocketViewer' -Value 'Software\RocketViewer\Capabilities'
-
+#[cfg(any(windows, test))]
+pub const DEFAULT_APPS_SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
 try {
-    Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class RvAssocNotify { [DllImport("shell32.dll")] public static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2); }' -ErrorAction Stop
-    [RvAssocNotify]::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero)
-} catch {}
-
-try {
-    Start-Process 'ms-settings:defaultapps?registeredAppUser=RocketViewer' -ErrorAction Stop
+    Start-Process 'ms-settings:defaultapps?registeredAppUser=RocketViewer'
 } catch {
-    try { Start-Process 'ms-settings:defaultapps' -ErrorAction Stop } catch {}
+    Start-Process 'ms-settings:defaultapps'
 }
-"#
+"#;
+
+fn portable_association_error() -> AppError {
+    AppError::OsActionFailed {
+        action: "register_image_file_associations".into(),
+        reason: "System integration requires an installed copy of RocketViewer.".into(),
+    }
 }
 
 #[cfg(windows)]
@@ -498,7 +493,7 @@ impl PlatformShell for SystemPlatformShell {
         Ok(Some(DecodedImage {
             width,
             height,
-            rgba,
+            rgba: rgba.into(),
             metadata,
         }))
     }
@@ -523,64 +518,20 @@ impl PlatformShell for SystemPlatformShell {
             });
         }
 
-        let exe_path = std::env::current_exe().map_err(|e| AppError::OsActionFailed {
-            action: "register_image_file_associations".into(),
-            reason: format!("failed to locate executable: {e}"),
-        })?;
-
+        if is_portable() {
+            return Err(portable_association_error());
+        }
         #[cfg(windows)]
         {
-            let clean_exe = clean_windows_path(&exe_path);
-            if clean_exe.is_empty() || clean_exe.contains('"') {
-                return Err(AppError::OsActionFailed {
-                    action: "register_image_file_associations".into(),
-                    reason: "invalid executable path for Windows registry".into(),
-                });
-            }
-            let exe_name = Path::new(&clean_exe)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .filter(|n| !n.contains(['"', '*', '?', '[', ']', '\\', '/']))
-                .unwrap_or("");
-
-            let mut cmd = Command::new("powershell.exe");
-            configure_hidden_command(&mut cmd)
-                .env("RV_EXE_PATH", &clean_exe)
-                .env("RV_EXE_NAME", exe_name)
-                .env("RV_IMAGE_EXTS", normalized.join(";"))
-                .args([
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-WindowStyle",
-                    "Hidden",
-                    "-Command",
-                    windows_register_associations_script(),
-                ]);
-            let output = cmd.output().map_err(|e| {
-                tracing::warn!(error = %e, "register_image_file_associations spawn failed");
-                AppError::OsActionFailed {
-                    action: "register_image_file_associations".into(),
-                    reason: e.to_string(),
-                }
-            })?;
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-                let reason = if stderr.is_empty() {
-                    format!("PowerShell exited with status {}", output.status)
-                } else {
-                    stderr
-                };
-                tracing::warn!(reason = %reason, "register_image_file_associations failed");
-                return Err(AppError::OsActionFailed {
-                    action: "register_image_file_associations".into(),
-                    reason,
-                });
-            }
-            Ok(())
+            open_default_apps()
         }
 
         #[cfg(target_os = "linux")]
         {
+            let exe_path = std::env::current_exe().map_err(|e| AppError::OsActionFailed {
+                action: "register_image_file_associations".into(),
+                reason: format!("failed to locate executable: {e}"),
+            })?;
             let mime_types = image_mime_types_for_extensions(extensions);
             if mime_types.is_empty() {
                 return Err(AppError::OsActionFailed {
@@ -608,7 +559,13 @@ impl PlatformShell for SystemPlatformShell {
             })?;
 
             let desktop_file = apps_dir.join("rocketviewer.desktop");
-            let content = render_linux_desktop_entry(&exe_path, &mime_types);
+            // A user desktop entry shadows the packaged launcher. Keep video
+            // support there even when the user selected only image defaults.
+            let mut advertised = mime_types.clone();
+            advertised.extend(image_mime_types_for_extensions(
+                rv_domain::media::SUPPORTED_VIDEO_EXTENSIONS,
+            ));
+            let content = render_linux_desktop_entry(&exe_path, &advertised);
             fs::write(&desktop_file, content).map_err(|e| AppError::OsActionFailed {
                 action: "register_image_file_associations".into(),
                 reason: format!("failed to write {}: {e}", desktop_file.display()),
@@ -638,7 +595,6 @@ impl PlatformShell for SystemPlatformShell {
 
         #[cfg(all(not(windows), not(target_os = "linux")))]
         {
-            let _ = exe_path;
             Err(AppError::OsActionFailed {
                 action: "register_image_file_associations".into(),
                 reason: "Automatic file association is supported on Windows and Linux. On macOS, use Finder Get Info -> Open with -> Change All.".into(),

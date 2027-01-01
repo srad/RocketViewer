@@ -1,4 +1,4 @@
-# RocketViewer — Technical Architecture Reference (`v1.0.0`)
+# RocketViewer — Technical Architecture Reference (`v0.1.0`)
 
 ## 1. Hexagonal Dependency Graph (Strict Acyclic DAG)
 `rv-domain` has zero UI, OS, GPU, SQLite, or codec dependencies. All concrete subsystems sit behind Port traits (`MediaDecoder`, `ImageEncoder`, `VideoDecoder`, `DirectoryNavigator`, `PlatformShell`, `FavoritesRepository`, `ThumbnailCache`, `Localizer`, `ViewportRenderer`).

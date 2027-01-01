@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-echo "=== RocketViewer V8 (v1.0.0) Full Verification Suite ==="
+echo "=== RocketViewer (v0.1.0) Full Verification Suite ==="
 
 echo "==> [1/7] Checking formatting..."
 cargo fmt --all -- --check
@@ -29,4 +29,4 @@ else
 fi
 
 echo ""
-echo "All RocketViewer V8 (v1.0.0) checks passed!"
+echo "All RocketViewer (v0.1.0) checks passed!"

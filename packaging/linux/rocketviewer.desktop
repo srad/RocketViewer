@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=RocketViewer
+Comment=View photos and videos
+Exec=rocketviewer %f
+TryExec=rocketviewer
+Icon=rocketviewer
+Terminal=false
+Categories=Graphics;Viewer;
+MimeType=image/png;image/apng;image/jpeg;image/webp;image/gif;image/bmp;image/tiff;image/x-tga;image/qoi;image/vnd.microsoft.icon;image/x-icon;image/vnd.radiance;image/x-portable-pixmap;image/x-portable-graymap;image/x-portable-bitmap;image/x-portable-anymap;image/svg+xml;image/x-adobe-dng;image/x-canon-cr2;image/x-canon-cr3;image/x-nikon-nef;image/x-sony-arw;image/x-fuji-raf;image/x-olympus-orf;image/x-panasonic-rw2;video/mp4;video/x-matroska;video/webm;video/quicktime;video/x-msvideo;

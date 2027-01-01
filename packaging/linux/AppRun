@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+here=${APPDIR:-$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)}
+# The mounted image is read-only. Keep the profile outside it and independent
+# of the release version in the filename. Also support an extracted AppDir.
+image=${APPIMAGE:-$here/AppRun}
+export APPDATA="${image%/*}/data" LOCALAPPDATA="${image%/*}/data"
+exec "$here/rocketviewer" "$@"

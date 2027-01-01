@@ -15,6 +15,16 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
+    fn deferred_library_opens_only_on_first_use() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("lazy.db");
+        let repo = favorites::DeferredLibrary::new(path.clone());
+        assert!(!path.exists());
+        assert!(repo.list_favorites().unwrap().is_empty());
+        assert!(path.is_file());
+    }
+
+    #[test]
     fn sqlite_wal_v2_favorites_and_thumbnail_cache_lru() {
         let dir = tempdir().unwrap();
         let db_path = dir.path().join("library.db");

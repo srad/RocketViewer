@@ -14,7 +14,6 @@ use std::time::UNIX_EPOCH;
 pub struct FolderNode {
     pub name: String,
     pub path: PathBuf,
-    pub has_children: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,7 +21,7 @@ pub struct LibraryEntry {
     pub path: PathBuf,
     pub file_name: String,
     pub file_size: u64,
-    pub modified_epoch_secs: i64,
+    pub modified_epoch_nanos: i64,
     pub format: ImageFormatKind,
     pub is_favorite: bool,
 }
@@ -36,6 +35,8 @@ pub struct LibraryState {
     pub favorites_only: bool,
     pub search_query: String,
     pub thumb_max_side: u32,
+    pub indices: Vec<usize>,
+    pub revision: u64,
 }
 
 impl LibraryState {
@@ -78,19 +79,7 @@ impl LibraryState {
             );
 
             if is_dir {
-                let has_children = fs::read_dir(&path).ok().is_some_and(|mut it| {
-                    it.any(|e| {
-                        e.ok().is_some_and(|x| {
-                            x.file_type()
-                                .map_or_else(|_| x.path().is_dir(), |t| t.is_dir())
-                        })
-                    })
-                });
-                dirs.push(FolderNode {
-                    name,
-                    path,
-                    has_children,
-                });
+                dirs.push(FolderNode { name, path });
             } else if is_file {
                 let fmt = path
                     .extension()
@@ -102,18 +91,18 @@ impl LibraryState {
                 }
                 let meta = entry.metadata().ok().or_else(|| fs::metadata(&path).ok());
                 let file_size = meta.as_ref().map_or(0, fs::Metadata::len);
-                let modified_epoch_secs = meta
+                let modified_epoch_nanos = meta
                     .as_ref()
                     .and_then(|m| m.modified().ok())
                     .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map_or(0, |d| d.as_secs() as i64);
+                    .map_or(0, |d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX));
                 let is_favorite =
                     !favorite_keys.is_empty() && favorite_keys.contains(&normalize_path_key(&path));
                 items.push(LibraryEntry {
                     path,
                     file_name: name,
                     file_size,
-                    modified_epoch_secs,
+                    modified_epoch_nanos,
                     format: fmt,
                     is_favorite,
                 });
@@ -130,6 +119,7 @@ impl LibraryState {
         self.current_folder = Some(clean_folder);
         self.subfolders = dirs;
         self.entries = items;
+        self.revision = self.revision.wrapping_add(1);
         self.apply_sort();
         Ok(())
     }
@@ -149,12 +139,27 @@ impl LibraryState {
             }
             LibrarySortBy::ModifiedDesc => {
                 self.entries.sort_by(|a, b| {
-                    b.modified_epoch_secs
-                        .cmp(&a.modified_epoch_secs)
+                    b.modified_epoch_nanos
+                        .cmp(&a.modified_epoch_nanos)
                         .then_with(|| natural_cmp(&a.file_name, &b.file_name))
                 });
             }
         }
+        self.reindex();
+    }
+
+    pub fn reindex(&mut self) {
+        let query = self.search_query.trim().to_lowercase();
+        self.indices = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                (!self.favorites_only || e.is_favorite)
+                    && (query.is_empty() || e.file_name.to_lowercase().contains(&query))
+            })
+            .map(|(i, _)| i)
+            .collect();
     }
 
     pub fn filtered_entries(&self) -> Vec<&LibraryEntry> {
@@ -200,21 +205,49 @@ impl LibraryState {
         codecs: &CodecRegistry,
         cache: &dyn ThumbnailCache,
     ) -> DomainResult<CachedThumbnail> {
-        if let Some(hit) = cache.get_thumbnail(
+        Self::thumbnail(entry, max_side, codecs, cache).map(|(cached, _)| cached)
+    }
+
+    pub fn thumbnail(
+        entry: &LibraryEntry,
+        max_side: u32,
+        codecs: &CodecRegistry,
+        cache: &dyn ThumbnailCache,
+    ) -> DomainResult<(CachedThumbnail, rv_domain::DecodedImage)> {
+        Self::thumbnail_with(entry, max_side, codecs, cache, |_| None)
+    }
+
+    pub fn thumbnail_with(
+        entry: &LibraryEntry,
+        max_side: u32,
+        codecs: &CodecRegistry,
+        cache: &dyn ThumbnailCache,
+        poster: impl FnOnce(&rv_domain::MediaContent) -> Option<rv_domain::DecodedImage>,
+    ) -> DomainResult<(CachedThumbnail, rv_domain::DecodedImage)> {
+        if let Ok(Some(hit)) = cache.get_thumbnail(
             &entry.path,
-            entry.modified_epoch_secs,
+            entry.modified_epoch_nanos,
             entry.file_size,
             max_side,
-        )? {
-            return Ok(hit);
+        ) {
+            if let Some(image) = codecs
+                .decode_bytes(Path::new("thumb.png"), &hit.png_bytes)
+                .ok()
+                .and_then(|c| c.primary_image())
+                .filter(|img| img.width.max(img.height) <= max_side)
+            {
+                return Ok((hit, image));
+            }
         }
-        let content = codecs.decode_file(&entry.path)?;
-        let primary = content
+        let media = codecs.thumbnail_source(&entry.path, max_side.min(4096) as u16)?;
+        let primary = media
             .primary_image()
+            .or_else(|| poster(&media))
             .ok_or_else(|| rv_domain::AppError::DecodeFailed {
                 path: entry.path.clone(),
                 reason: "no visual frame for thumbnail".into(),
             })?;
+        drop(media);
         let thumb_img = generate_thumbnail(&primary, max_side)?;
         let png_bytes = codecs.encode(
             &thumb_img,
@@ -230,11 +263,11 @@ impl LibraryState {
         };
         let _ = cache.put_thumbnail(
             &entry.path,
-            entry.modified_epoch_secs,
+            entry.modified_epoch_nanos,
             entry.file_size,
             max_side,
             &cached,
         );
-        Ok(cached)
+        Ok((cached, thumb_img))
     }
 }

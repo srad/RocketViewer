@@ -14,7 +14,7 @@ path = "src/main.rs"
 
 [features]
 default = []
-rune-ui = ["dep:rune", "dep:rune-kit"]
+rune-ui = ["dep:rune", "dep:rune-kit", "dep:libloading"]
 
 [dependencies]
 rv-domain.workspace = true
@@ -28,6 +28,7 @@ rv-app.workspace = true
 clap.workspace = true
 tracing.workspace = true
 tempfile.workspace = true
+libloading = {version="0.9",optional=true}
 
 rune = { git = "https://github.com/anomalyco/rune", rev = "df5f7f73", optional = true }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "df5f7f73", optional = true }

@@ -37,7 +37,9 @@ fn contains_utf16be_ascii_ci(haystack: &[u8], needle_lower: &[u8]) -> bool {
         return false;
     }
     haystack.windows(win_len).any(|w| {
-        w.chunks_exact(2)
+        w.as_chunks::<2>()
+            .0
+            .iter()
             .zip(needle_lower)
             .all(|(pair, b)| pair[0] == 0 && pair[1].to_ascii_lowercase() == *b)
     })
@@ -90,12 +92,12 @@ pub fn convert_rgba_to_srgb_in_place(rgba: &mut [u8], source: ColorSpaceKind) {
 
     if rgba.len() >= PARALLEL_COLOR_THRESHOLD_BYTES {
         rgba.par_chunks_mut(16_384).for_each(|chunk| {
-            for px in chunk.chunks_exact_mut(4) {
+            for px in chunk.as_chunks_mut::<4>().0 {
                 convert_pixel(px);
             }
         });
     } else {
-        for px in rgba.chunks_exact_mut(4) {
+        for px in rgba.as_chunks_mut::<4>().0 {
             convert_pixel(px);
         }
     }

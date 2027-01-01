@@ -1,0 +1,73 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Fragment>
+    <WixVariable Id="WixUIDialogBmp" Value="$(var.Assets)\wizard-312.bmp" />
+    <WixVariable Id="WixUIBannerBmp" Value="$(var.Assets)\wizard-58.bmp" />
+    <CustomAction Id="ChooseDefaults" FileRef="RocketViewerExe" ExeCommand="--choose-defaults" Return="asyncNoWait" Execute="immediate" />
+    <UI Id="RocketViewerUI">
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Segoe UI" Size="9" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Segoe UI" Size="12" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="Segoe UI" Size="9" Bold="yes" />
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="FatalError" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="MsiRMFilesInUse" />
+      <DialogRef Id="PrepareDlg" />
+      <DialogRef Id="ProgressDlg" />
+      <DialogRef Id="ResumeDlg" />
+      <DialogRef Id="UserExit" />
+      <DialogRef Id="DiskCostDlg" />
+      <DialogRef Id="CancelDlg" />
+
+      <Dialog Id="OptionsDlg" Width="370" Height="270" Title="[ProductName] [ProductVersion]">
+        <Control Id="Banner" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="yes" Text="WixUI_Bmp_Banner" />
+        <Control Id="Title" Type="Text" X="14" Y="9" Width="295" Height="17" Transparent="yes" Text="{\WixUI_Font_Title}RocketViewer [ProductVersion]" />
+        <Control Id="Subtitle" Type="Text" X="14" Y="25" Width="300" Height="15" Transparent="yes" Text="!(loc.Description)" />
+        <Control Id="HeaderLine" Type="Line" X="0" Y="44" Width="370" Height="1" />
+        <Control Id="Path" Type="Text" X="16" Y="54" Width="338" Height="30" NoPrefix="yes" Text="[INSTALLFOLDER]" />
+        <Control Id="Menu" Type="CheckBox" X="16" Y="86" Width="340" Height="18" Property="MenuSelected" CheckBoxValue="1" Text="!(loc.Menu)" />
+        <Control Id="Desktop" Type="CheckBox" X="16" Y="108" Width="340" Height="18" Property="DesktopSelected" CheckBoxValue="1" Text="!(loc.Desktop)" />
+        <Control Id="Defaults" Type="CheckBox" X="16" Y="130" Width="340" Height="24" Property="ShowDefaults" CheckBoxValue="1" HideCondition="Installed" Text="!(loc.Defaults)" />
+        <Control Id="Hint" Type="Text" X="29" Y="157" Width="316" Height="36" HideCondition="Installed" Text="!(loc.Hint)" />
+        <Control Id="Space" Type="PushButton" X="16" Y="204" Width="146" Height="18" Text="!(loc.Space)">
+          <Publish Event="SpawnDialog" Value="DiskCostDlg" />
+        </Control>
+        <Control Id="Footer" Type="Line" X="0" Y="234" Width="370" Height="1" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)">
+          <Publish Event="NewDialog" Value="WelcomeDlg" Condition="NOT Installed" />
+          <Publish Event="NewDialog" Value="MaintenanceTypeDlg" Condition="Installed" />
+        </Control>
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)">
+          <Publish Event="AddLocal" Value="StartMenu" Condition="MenuSelected" />
+          <Publish Event="Remove" Value="StartMenu" Condition="NOT MenuSelected" />
+          <Publish Event="AddLocal" Value="Desktop" Condition="DesktopSelected" />
+          <Publish Event="Remove" Value="Desktop" Condition="NOT DesktopSelected" />
+          <Publish Event="NewDialog" Value="VerifyReadyDlg" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+
+      <!-- Initialize once after MSI has migrated optional feature states. -->
+      <Publish Dialog="WelcomeDlg" Control="Next" Property="MenuSelected" Value="1" Order="2" Condition="NOT OptionsSeen AND &amp;StartMenu=3" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Property="DesktopSelected" Value="1" Order="3" Condition="NOT OptionsSeen AND &amp;Desktop=3" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Property="ShowDefaults" Value="1" Order="4" Condition="NOT OptionsSeen AND NOT Installed AND NOT WIX_UPGRADE_DETECTED" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Property="OptionsSeen" Value="1" Order="5" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="OptionsDlg" Order="6" />
+      <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="ChangeButton" Property="MenuSelected" Value="1" Order="2" Condition="NOT OptionsSeen AND !StartMenu=3" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="ChangeButton" Property="DesktopSelected" Value="1" Order="3" Condition="NOT OptionsSeen AND !Desktop=3" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="ChangeButton" Property="OptionsSeen" Value="1" Order="4" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="ChangeButton" Event="NewDialog" Value="OptionsDlg" Order="5" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg" Order="5" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg" Order="5" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="OptionsDlg" Order="1" Condition="NOT Installed OR WixUI_InstallMode = &quot;Change&quot;" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Order="2" Condition="Installed AND WixUI_InstallMode &lt;&gt; &quot;Change&quot;" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="ChooseDefaults" Order="1" Condition="ShowDefaults AND NOT Installed AND UILevel = 5" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999" />
+    </UI>
+    <UIRef Id="WixUI_Common" />
+  </Fragment>
+</Wix>

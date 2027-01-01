@@ -168,7 +168,10 @@ impl ZoomState {
             ZoomMode::ActualPixels => 1.0,
             ZoomMode::Custom(s) => {
                 if s.is_finite() {
-                    s.clamp(self.min_zoom, self.max_zoom)
+                    s.clamp(
+                        self.min_zoom.min(phys_vw / iw).min(phys_vh / ih),
+                        self.max_zoom,
+                    )
                 } else {
                     1.0
                 }
@@ -199,7 +202,12 @@ impl ZoomState {
             return;
         }
         let old_scale = self.effective_scale(img_w, img_h, viewport_w, viewport_h, dpi_scale);
-        let new_scale = (old_scale * factor).clamp(self.min_zoom, self.max_zoom);
+        let mut fit = *self;
+        fit.reset_fit();
+        let min = self
+            .min_zoom
+            .min(fit.effective_scale(img_w, img_h, viewport_w, viewport_h, dpi_scale));
+        let new_scale = (old_scale * factor).clamp(min, self.max_zoom);
         let ratio = new_scale / old_scale.max(1e-6);
 
         let dx = cursor_nx - 0.5;

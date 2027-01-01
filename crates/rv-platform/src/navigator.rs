@@ -79,21 +79,33 @@ impl DirectoryNavigator for FsDirectoryNavigator {
                 reason: e.to_string(),
             })?;
             let p = entry.path();
-            if p.is_file() && Self::is_supported_file(&p) {
+            if Self::is_supported_file(&p)
+                && entry.file_type().map_or_else(
+                    |_| p.is_file(),
+                    |t| t.is_file() || (t.is_symlink() && p.is_file()),
+                )
+            {
                 files.push(p);
             }
         }
 
-        let target_norm = normalize_compare(path);
-        if !files.iter().any(|p| normalize_compare(p) == target_norm) {
-            files.push(path.to_path_buf());
+        if !files.iter().any(|p| p == path) {
+            let key = normalize_compare(path);
+            if let Some(entry) = files
+                .iter_mut()
+                .find(|p| cfg!(windows) && normalize_compare(p) == key)
+            {
+                *entry = path.to_path_buf();
+            } else {
+                files.push(path.to_path_buf());
+            }
         }
 
         self.directory = Some(parent.to_path_buf());
         self.entries = files;
         self.sort_entries();
 
-        let idx = self.find_index(path).unwrap_or(0);
+        let idx = self.entries.iter().position(|p| p == path).unwrap_or(0);
         self.current = Some(idx);
         Ok(idx)
     }

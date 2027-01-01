@@ -2,6 +2,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use rv_domain::{AppError, CachedThumbnail, DomainResult, FavoritesRepository, ThumbnailCache};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -40,6 +41,66 @@ pub struct SqliteFavoritesRepo {
     conn: Mutex<Connection>,
     db_path: Option<PathBuf>,
     lru_clock: AtomicI64,
+    writes: AtomicUsize,
+}
+
+/// Keep database creation and WAL recovery off the desktop launch path.
+#[derive(Debug)]
+pub struct DeferredLibrary {
+    path: PathBuf,
+    repo: std::sync::OnceLock<Result<SqliteFavoritesRepo, String>>,
+}
+impl DeferredLibrary {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            repo: Default::default(),
+        }
+    }
+    fn get(&self) -> DomainResult<&SqliteFavoritesRepo> {
+        self.repo
+            .get_or_init(|| SqliteFavoritesRepo::open(&self.path).map_err(|e| e.to_string()))
+            .as_ref()
+            .map_err(|e| AppError::Storage(e.clone()))
+    }
+}
+impl FavoritesRepository for DeferredLibrary {
+    fn is_favorite(&self, path: &Path) -> DomainResult<bool> {
+        self.get()?.is_favorite(path)
+    }
+    fn toggle_favorite(&self, path: &Path, hash: Option<&str>) -> DomainResult<bool> {
+        self.get()?.toggle_favorite(path, hash)
+    }
+    fn set_favorite(&self, path: &Path, value: bool, hash: Option<&str>) -> DomainResult<()> {
+        self.get()?.set_favorite(path, value, hash)
+    }
+    fn list_favorites(&self) -> DomainResult<Vec<PathBuf>> {
+        self.get()?.list_favorites()
+    }
+}
+impl ThumbnailCache for DeferredLibrary {
+    fn get_thumbnail(
+        &self,
+        path: &Path,
+        stamp: i64,
+        size: u64,
+        side: u32,
+    ) -> DomainResult<Option<CachedThumbnail>> {
+        self.get()?.get_thumbnail(path, stamp, size, side)
+    }
+    fn put_thumbnail(
+        &self,
+        path: &Path,
+        stamp: i64,
+        size: u64,
+        side: u32,
+        thumb: &CachedThumbnail,
+    ) -> DomainResult<()> {
+        self.get()?.put_thumbnail(path, stamp, size, side, thumb)
+    }
+    fn prune_to_max_entries(&self, max: usize) -> DomainResult<usize> {
+        self.get()?.prune_to_max_entries(max)
+    }
 }
 
 impl std::fmt::Debug for SqliteFavoritesRepo {
@@ -69,6 +130,7 @@ impl SqliteFavoritesRepo {
         let repo = Self {
             conn: Mutex::new(conn),
             db_path: Some(path.to_path_buf()),
+            writes: AtomicUsize::new(0),
             lru_clock: AtomicI64::new(current_epoch_millis()),
         };
         repo.initialize(true)?;
@@ -80,6 +142,7 @@ impl SqliteFavoritesRepo {
         let repo = Self {
             conn: Mutex::new(conn),
             db_path: None,
+            writes: AtomicUsize::new(0),
             lru_clock: AtomicI64::new(current_epoch_millis()),
         };
         repo.initialize(false)?;
@@ -332,6 +395,25 @@ impl ThumbnailCache for SqliteFavoritesRepo {
             ],
         )
         .map_err(|e| AppError::Storage(e.to_string()))?;
+        // The legacy mtime_secs column stores an opaque nanosecond stamp.
+        // Old second-resolution entries miss once and are replaced on demand.
+        if self
+            .writes
+            .fetch_add(1, Ordering::Relaxed)
+            .is_multiple_of(64)
+        {
+            conn.execute(
+                "DELETE FROM thumbnails WHERE rowid IN (
+                SELECT id FROM (
+                    SELECT rowid AS id, SUM(length(png_bytes)) OVER recent AS bytes,
+                    ROW_NUMBER() OVER recent AS n FROM thumbnails
+                    WINDOW recent AS (ORDER BY last_used_epoch DESC, rowid DESC)
+                ) WHERE bytes > 268435456 OR n > 10000
+            )",
+                [],
+            )
+            .map_err(|e| AppError::Storage(e.to_string()))?;
+        }
         Ok(())
     }
 

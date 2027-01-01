@@ -17,7 +17,10 @@ rayon.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
-[dev-dependencies]
+tiff = "0.11"
+resvg = {version="0.51", default-features=false, features=["text","system-fonts"]}
+jpeg-decoder = {version="0.3",default-features=false}
+moxcms = {version="0.8",features=["in_place"]}
 tempfile.workspace = true
 
 [lints]

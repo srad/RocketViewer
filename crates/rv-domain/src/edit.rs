@@ -206,6 +206,11 @@ impl EditOp {
                         "resize dimensions must be greater than zero".into(),
                     ));
                 }
+                if u64::from(*width) * u64::from(*height) > 134_217_728 {
+                    return Err(AppError::InvalidEdit(
+                        "Resize exceeds RGBA memory limit".into(),
+                    ));
+                }
                 if *width > 65_535 || *height > 65_535 {
                     return Err(AppError::InvalidEdit(
                         "resize dimensions exceed 65535 px limit".into(),

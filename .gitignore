@@ -11,6 +11,7 @@
 *.wixpdb
 *.cab
 dist/
+/release.local.psd1
 
 # Logs, local databases, and runtime artifacts
 *.log

@@ -14,6 +14,7 @@ pub mod native {
         root as kit_root, Button, ButtonVariant, ControlSize, Dialog, IconButton,
         IconButtonVariant, Kit, ScrollBar, SegmentedControl, Switch,
     };
+    use rv_app::latest::Latest;
     use rv_app::{AppCommand, LibraryEntry, LibraryState, SessionController};
     use rv_codecs::{bake_edits, CodecRegistry};
     use rv_domain::{
@@ -23,16 +24,14 @@ pub mod native {
     };
     use rv_i18n::ALL_LOCALES;
     use rv_platform::DirectoryWatcher;
+    use rv_render_wgpu::{TileCoord, TileRect, TiledImagePlan, TiledTexturePlanner};
     use std::collections::{HashMap, HashSet};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::mpsc::{self, Receiver, Sender};
+    use std::sync::mpsc::{self, Receiver, SyncSender};
     use std::sync::{Arc, Mutex, OnceLock};
     use std::thread::JoinHandle;
     use std::time::Duration;
-
-    const MAX_CACHED_THUMB_PIXELS: usize = 512;
-    const MAX_QUEUED_THUMBS: usize = 256;
 
     #[derive(Debug, Default)]
     pub struct SharedFrameState {
@@ -99,12 +98,12 @@ pub mod native {
         path: PathBuf,
         width: u32,
         height: u32,
-        rgba: Vec<u8>,
+        rgba: Arc<[u8]>,
     }
 
     struct ThumbnailWorker {
         generation: Arc<AtomicU64>,
-        job_tx: Option<Sender<ThumbJob>>,
+        job_tx: Option<SyncSender<ThumbJob>>,
         result_rx: Receiver<ThumbReady>,
         handle: Option<JoinHandle<()>>,
     }
@@ -125,7 +124,7 @@ pub mod native {
         ) -> Self {
             let generation = Arc::new(AtomicU64::new(1));
             let gen_worker = Arc::clone(&generation);
-            let (job_tx, job_rx) = mpsc::channel::<ThumbJob>();
+            let (job_tx, job_rx) = mpsc::sync_channel::<ThumbJob>(12);
             let (result_tx, result_rx) = mpsc::channel::<ThumbReady>();
 
             let handle = std::thread::Builder::new()
@@ -133,37 +132,35 @@ pub mod native {
                 .spawn(move || {
                     while let Ok(job) = job_rx.recv() {
                         if gen_worker.load(Ordering::Acquire) != job.generation {
+                            if let Some(w) = waker_slot.get() {
+                                w();
+                            }
                             continue;
                         }
-                        let Ok(cached) = LibraryState::load_or_build_thumbnail(
-                            &job.entry,
-                            job.max_side,
-                            codecs.as_ref(),
-                            cache.as_ref(),
-                        ) else {
-                            continue;
-                        };
-                        if gen_worker.load(Ordering::Acquire) != job.generation {
-                            continue;
-                        }
-                        let Ok(decoded) = codecs
-                            .decode_bytes(std::path::Path::new("thumb.png"), &cached.png_bytes)
-                        else {
-                            continue;
-                        };
-                        let Some(primary) = decoded.primary_image() else {
-                            continue;
-                        };
-                        if gen_worker.load(Ordering::Acquire) != job.generation {
-                            continue;
-                        }
+                        let decoded =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                LibraryState::thumbnail_with(
+                                    &job.entry,
+                                    job.max_side,
+                                    codecs.as_ref(),
+                                    cache.as_ref(),
+                                    |media| crate::playback::poster(media, job.max_side),
+                                )
+                                .ok()
+                                .map(|(_, image)| image)
+                            }))
+                            .ok()
+                            .flatten();
+                        let (width, height, rgba) = decoded
+                            .map(|i| (i.width, i.height, i.rgba))
+                            .unwrap_or_default();
                         if result_tx
                             .send(ThumbReady {
                                 generation: job.generation,
                                 path: job.entry.path,
-                                width: primary.width,
-                                height: primary.height,
-                                rgba: primary.rgba,
+                                width,
+                                height,
+                                rgba,
                             })
                             .is_ok()
                         {
@@ -191,10 +188,10 @@ pub mod native {
             self.generation.load(Ordering::Acquire)
         }
 
-        fn enqueue(&self, job: ThumbJob) {
-            if let Some(tx) = &self.job_tx {
-                let _ = tx.send(job);
-            }
+        fn enqueue(&self, job: ThumbJob) -> bool {
+            self.job_tx
+                .as_ref()
+                .is_some_and(|tx| tx.try_send(job).is_ok())
         }
 
         fn drain_ready(&self) -> Vec<ThumbReady> {
@@ -219,7 +216,131 @@ pub mod native {
         }
     }
 
+    struct Tiles {
+        source: DecodedImage,
+        plan: TiledImagePlan,
+        visible: Vec<TileRect>,
+        resident: HashMap<TileCoord, Pixels>,
+        pending: Latest<Vec<(TileCoord, Pixels)>>,
+    }
+
+    impl Tiles {
+        fn new(source: DecodedImage) -> Self {
+            let plan = TiledTexturePlanner {
+                tile_size: 1024,
+                gutter: 2,
+                ..Default::default()
+            }
+            .plan(source.width, source.height);
+            Self {
+                source,
+                plan,
+                visible: Vec::new(),
+                resident: HashMap::new(),
+                pending: Latest::default(),
+            }
+        }
+        fn update(
+            &mut self,
+            uv: [f32; 4],
+            size: f32,
+            budget: usize,
+            wake: rv_app::cache::Wake,
+        ) -> bool {
+            let mut changed = false;
+            if let Some(done) = self.pending.take() {
+                self.resident.extend(done);
+                changed = true;
+            }
+            let visible = if size > 2048. {
+                TiledTexturePlanner::default()
+                    .visible_tiles(&self.plan, uv[0], uv[1], uv[2], uv[3], 0)
+            } else {
+                Vec::new()
+            };
+            if visible == self.visible {
+                return changed;
+            }
+            self.visible = visible;
+            self.pending.cancel();
+            let missing: Vec<_> = self
+                .visible
+                .iter()
+                .filter(|t| !self.resident.contains_key(&t.coord))
+                .copied()
+                .collect();
+            let needed: usize = self.visible.iter().map(TileRect::byte_size_rgba8).sum();
+            if needed > budget {
+                self.visible.clear();
+                self.resident.clear();
+                return changed;
+            }
+            if (self.resident.len() + missing.len()) * 1028 * 1028 * 4 > budget {
+                self.resident
+                    .retain(|coord, _| self.visible.iter().any(|t| t.coord == *coord));
+            }
+            if !missing.is_empty() {
+                let img = self.source.clone();
+                self.pending.submit(wake, move || {
+                    missing
+                        .into_iter()
+                        .map(|t| {
+                            let mut pixels = Vec::with_capacity(t.byte_size_rgba8());
+                            for y in t.padded_y..t.padded_y + t.padded_h {
+                                let start =
+                                    (y as usize * img.width as usize + t.padded_x as usize) * 4;
+                                pixels.extend_from_slice(
+                                    &img.rgba[start..start + t.padded_w as usize * 4],
+                                );
+                            }
+                            (t.coord, Pixels::from_rgba(t.padded_w, t.padded_h, pixels))
+                        })
+                        .collect()
+                });
+            }
+            true
+        }
+        fn ready(&self) -> bool {
+            !self.visible.is_empty()
+                && self
+                    .visible
+                    .iter()
+                    .all(|t| self.resident.contains_key(&t.coord))
+        }
+        fn draw(&self, mut viewport: El, [x, y, w, h]: [f32; 4], filter: ImageFilter) -> El {
+            let sx = w / self.source.width as f32;
+            let sy = h / self.source.height as f32;
+            for t in &self.visible {
+                let left = x + t.valid_x as f32 * sx;
+                let top = y + t.valid_y as f32 * sy;
+                viewport = viewport.child(
+                    el().key(format!("tile-{}-{}", t.coord.col, t.coord.row))
+                        .absolute(left, top)
+                        .size(t.valid_w as f32 * sx, t.valid_h as f32 * sy)
+                        .clip_rounded(0.)
+                        .child(
+                            el().absolute(
+                                -((t.valid_x - t.padded_x) as f32) * sx,
+                                -((t.valid_y - t.padded_y) as f32) * sy,
+                            )
+                            .size(t.padded_w as f32 * sx, t.padded_h as f32 * sy)
+                            .pixels(&self.resident[&t.coord])
+                            .image_filter(filter),
+                        ),
+                );
+            }
+            viewport
+        }
+    }
+
     pub struct RuneShellState {
+        start: Option<PathBuf>,
+        viewport: [f32; 2],
+        dpi: f32,
+        player: Option<crate::playback::Player>,
+        preview_id: Option<Arc<[u8]>>,
+        prepared: Latest<DomainResult<(DecodedImage, Option<DecodedImage>)>>,
+        tiles: Option<Tiles>,
         pub controller: SessionController,
         shared_frame: SharedFrameHandle,
         display_pixels: Pixels,
@@ -229,11 +350,13 @@ pub mod native {
         pub display_dims: (u32, u32),
         waker_slot: Arc<OnceLock<Waker>>,
         watcher: Option<DirectoryWatcher>,
+        library_watcher: Option<(PathBuf, DirectoryWatcher)>,
         watched_dir: Option<PathBuf>,
         thumb_worker: ThumbnailWorker,
         thumb_pixels: HashMap<PathBuf, Pixels>,
         thumb_requested: HashSet<PathBuf>,
-        last_library_folder: Option<PathBuf>,
+        visible: std::ops::Range<usize>,
+        thumb_revision: u64,
         last_title: String,
         last_fullscreen: bool,
         last_theme_mode: ThemeMode,
@@ -270,6 +393,13 @@ pub mod native {
             let last_fullscreen = controller.state.is_fullscreen;
             let last_theme_mode = controller.state.config.theme;
             let mut state = Self {
+                player: None,
+                start: None,
+                viewport: [1200., 720.],
+                dpi: 1.,
+                preview_id: None,
+                prepared: Latest::default(),
+                tiles: None,
                 controller,
                 shared_frame,
                 display_pixels: Pixels::new(),
@@ -279,11 +409,13 @@ pub mod native {
                 display_dims: (0, 0),
                 waker_slot,
                 watcher: None,
+                library_watcher: None,
                 watched_dir: None,
                 thumb_worker,
                 thumb_pixels: HashMap::new(),
                 thumb_requested: HashSet::new(),
-                last_library_folder: None,
+                visible: 0..24,
+                thumb_revision: 0,
                 last_title,
                 last_fullscreen,
                 last_theme_mode,
@@ -299,14 +431,44 @@ pub mod native {
         }
 
         fn sync_pixels(&mut self) -> bool {
+            if let Some(preview) = &self.controller.state.preview {
+                if self
+                    .preview_id
+                    .as_ref()
+                    .is_some_and(|p| Arc::ptr_eq(p, &preview.rgba))
+                {
+                    return false;
+                }
+                self.preview_id = Some(preview.rgba.clone());
+                self.display_dims = (preview.metadata.width, preview.metadata.height);
+                self.display_pixels
+                    .set_shared(preview.width, preview.height, preview.rgba.clone());
+                self.tiles = None;
+                self.prepared.cancel();
+                return true;
+            }
+            let had_preview = self.preview_id.take().is_some();
+            if had_preview {
+                self.synced_frame_rev = u64::MAX;
+            }
             let rev = self
                 .shared_frame
                 .lock()
                 .map_or(self.synced_frame_rev, |g| g.rev);
             let current_ops = self.controller.state.edit_stack.ops();
             if rev == self.synced_frame_rev && current_ops == self.synced_edit_ops.as_slice() {
-                return false;
+                if let Some(result) = self.prepared.take() {
+                    match result {
+                        Ok((full, overview)) => self.present(full, overview),
+                        Err(e) => self.controller.dispatch(AppCommand::ActionFailed(e)),
+                    }
+                    return true;
+                }
+                return self.update_tiles();
             }
+            self.prepared.cancel();
+            self.synced_frame_rev = rev;
+            self.synced_edit_ops = current_ops.to_vec();
             let latest = self
                 .shared_frame
                 .lock()
@@ -314,26 +476,105 @@ pub mod native {
                 .and_then(|g| g.latest_image.clone());
             match latest {
                 Some(base) => {
-                    let target = if self.controller.state.edit_stack.is_dirty() {
-                        bake_edits(&base, &self.controller.state.edit_stack).unwrap_or(base)
-                    } else {
-                        base
+                    let stack = self.controller.state.edit_stack.clone();
+                    let large = base.width.max(base.height) > 4096;
+                    let prepare = move || {
+                        let img = bake_edits(&base, &stack)?;
+                        let overview = if img.width.max(img.height) > 4096 {
+                            Some(rv_codecs::generate_thumbnail(&img, 2048)?)
+                        } else {
+                            None
+                        };
+                        Ok((img, overview))
                     };
-                    self.display_dims = (target.width, target.height);
-                    self.display_pixels
-                        .set(target.width, target.height, target.rgba);
+                    if self.controller.is_async() && (large || !current_ops.is_empty()) {
+                        if !had_preview
+                            && self.display_dims != (0, 0)
+                            && self.synced_edit_ops.is_empty()
+                        {
+                            self.tiles = None;
+                            self.display_pixels.set(0, 0, Vec::new());
+                            self.display_dims = (0, 0);
+                        }
+                        let slot = self.waker_slot.clone();
+                        self.prepared.submit(
+                            Arc::new(move || {
+                                if let Some(w) = slot.get() {
+                                    w();
+                                }
+                            }),
+                            prepare,
+                        );
+                    } else {
+                        match prepare() {
+                            Ok((img, overview)) => self.present(img, overview),
+                            Err(e) => self.controller.dispatch(AppCommand::ActionFailed(e)),
+                        }
+                    }
                 }
                 None => {
+                    self.tiles = None;
                     self.display_dims = (0, 0);
                     self.display_pixels.set(0, 0, Vec::new());
                 }
             }
-            self.synced_frame_rev = rev;
-            self.synced_edit_ops = self.controller.state.edit_stack.ops().to_vec();
             true
         }
 
+        fn present(&mut self, full: DecodedImage, overview: Option<DecodedImage>) {
+            self.display_dims = (full.width, full.height);
+            let view = overview.as_ref().unwrap_or(&full);
+            self.display_pixels
+                .set_shared(view.width, view.height, view.rgba.clone());
+            self.tiles = overview.map(|_| Tiles::new(full));
+            self.update_tiles();
+        }
+
+        fn update_tiles(&mut self) -> bool {
+            if self.tiles.is_none() {
+                return false;
+            }
+            let [w, h] = self.viewport;
+            let Some((x, y, dw, dh, _)) = compute_viewport_image_rect(self, w, h, self.dpi) else {
+                return false;
+            };
+            let slot = self.waker_slot.clone();
+            let budget = self
+                .controller
+                .state
+                .config
+                .vram_tile_budget_mb
+                .saturating_mul(1024 * 1024);
+            self.tiles.as_mut().unwrap().update(
+                [-x / dw, -y / dh, (w - x) / dw, (h - y) / dh],
+                dw.max(dh) * self.dpi,
+                budget,
+                Arc::new(move || {
+                    if let Some(w) = slot.get() {
+                        w();
+                    }
+                }),
+            )
+        }
+
         fn sync_watcher(&mut self) {
+            let lib = &self.controller.state.library;
+            let path = lib
+                .current_folder
+                .as_ref()
+                .filter(|_| self.controller.state.mode == AppMode::Library);
+            if self.library_watcher.as_ref().map(|(path, _)| path) != path {
+                let slot = self.waker_slot.clone();
+                self.library_watcher = path.and_then(|path| {
+                    DirectoryWatcher::watch_with_notify(path, move || {
+                        if let Some(w) = slot.get() {
+                            w()
+                        }
+                    })
+                    .ok()
+                    .map(|w| (path.clone(), w))
+                });
+            }
             let desired = self.controller.current_directory();
             if desired == self.watched_dir {
                 return;
@@ -356,38 +597,42 @@ pub mod native {
         }
 
         fn sync_library_thumbnails(&mut self) {
-            if self.controller.state.mode != AppMode::Library {
+            let lib = &self.controller.state.library;
+            if self.controller.state.mode != AppMode::Library && self.thumb_requested.is_empty() {
                 return;
             }
-            let current_folder = self.controller.state.library.current_folder.clone();
-            if current_folder != self.last_library_folder {
-                self.last_library_folder = current_folder;
+            if self.controller.state.mode != AppMode::Library || self.thumb_revision != lib.revision
+            {
+                self.thumb_revision = lib.revision;
                 self.thumb_pixels.clear();
                 self.thumb_requested.clear();
-                let _ = self.thumb_worker.next_generation();
+                self.thumb_worker.next_generation();
+                if self.controller.state.mode != AppMode::Library {
+                    return;
+                }
             }
-            let gen = self.thumb_worker.current_generation();
-            let max_side = self.controller.state.library.thumb_max_side;
-            let entries: Vec<LibraryEntry> = self
-                .controller
-                .state
-                .library
-                .filtered_entries()
-                .into_iter()
-                .take(MAX_QUEUED_THUMBS)
-                .cloned()
+            let max_side = lib.thumb_max_side.clamp(64, 512);
+            let end = self.visible.end.saturating_add(12).min(lib.indices.len());
+            let start = self.visible.start.saturating_sub(12).min(end);
+            let wanted: HashSet<_> = lib.indices[start..end]
+                .iter()
+                .map(|&i| &lib.entries[i].path)
                 .collect();
-            for entry in entries {
-                if self.thumb_pixels.contains_key(&entry.path)
-                    || !self.thumb_requested.insert(entry.path.clone())
-                {
+            self.thumb_pixels.retain(|p, _| wanted.contains(p));
+            self.thumb_requested.retain(|p| wanted.contains(p));
+            for pos in self.visible.start.min(end)..end {
+                let entry = &lib.entries[lib.indices[pos]];
+                if self.thumb_requested.contains(&entry.path) {
                     continue;
                 }
-                self.thumb_worker.enqueue(ThumbJob {
-                    generation: gen,
-                    entry,
+                if !self.thumb_worker.enqueue(ThumbJob {
+                    generation: self.thumb_worker.current_generation(),
+                    entry: entry.clone(),
                     max_side,
-                });
+                }) {
+                    break;
+                }
+                self.thumb_requested.insert(entry.path.clone());
             }
         }
 
@@ -419,21 +664,14 @@ pub mod native {
             let st = &self.controller.state;
             let mut min_ms: Option<u64> = None;
 
-            if st.animation_playing {
+            if st.animation_playing && st.mode == AppMode::Viewer && !st.is_loading {
                 if let Some(MediaContent::Animated { frames, .. }) = st.active_media.as_deref() {
                     if frames.len() > 1 {
                         let idx = st.animation_frame_index % frames.len();
-                        let delay = frames[idx].delay_ms.max(16);
-                        let rem = delay.saturating_sub(st.animation_accum_ms).clamp(16, 500);
+                        let delay = frames[idx].delay_ms.max(10);
+                        let rem = delay.saturating_sub(st.animation_accum_ms).max(1);
                         min_ms = Some(min_ms.map_or(rem as u64, |m| m.min(rem as u64)));
                     }
-                }
-            }
-
-            if let Some(vid) = &st.video_transport {
-                if vid.playing {
-                    let frame_ms = vid.frame_duration_ms().clamp(33, 200);
-                    min_ms = Some(min_ms.map_or(frame_ms, |m| m.min(frame_ms)));
                 }
             }
 
@@ -449,8 +687,87 @@ pub mod native {
             min_ms.map(Duration::from_millis)
         }
 
+        fn sync_playback(&mut self, seek: bool) -> bool {
+            if !self.controller.is_async() {
+                return false;
+            }
+            let state = &mut self.controller.state;
+            let (Some(media), Some(transport)) = (&state.active_media, &mut state.video_transport)
+            else {
+                self.player = None;
+                return false;
+            };
+            if state.is_loading || state.mode != AppMode::Viewer {
+                self.player = None;
+                return false;
+            }
+            let new = self
+                .player
+                .as_ref()
+                .is_none_or(|p| !Arc::ptr_eq(&p.media, media));
+            if new {
+                let slot = self.waker_slot.clone();
+                self.player = Some(crate::playback::Player::start(
+                    media.clone(),
+                    transport,
+                    Arc::new(move || {
+                        if let Some(w) = slot.get() {
+                            w()
+                        }
+                    }),
+                ));
+            }
+            let player = self.player.as_ref().unwrap();
+            let result = player.take();
+            if let Some(reason) = result.error {
+                transport.playing = false;
+                state.last_notice = Some(rv_app::StatusNotice {
+                    is_error: true,
+                    message_key: "err-decode-failed".into(),
+                    detail: Some(reason),
+                });
+                return true;
+            }
+            if !seek {
+                if let Some(ms) = result.position {
+                    transport.position_ms = ms;
+                }
+                if result.ended {
+                    transport.playing = false;
+                    transport.position_ms = transport.track.duration_ms;
+                }
+            }
+            player.sync(transport, seek || (new && transport.position_ms > 0));
+            if let Some(rgba) = result.frame {
+                let (width, height) = (transport.track.width, transport.track.height);
+                self.display_dims = (width, height);
+                self.display_pixels.set_shared(width, height, rgba.clone());
+                self.controller.video_frame = Some(DecodedImage {
+                    width,
+                    height,
+                    rgba,
+                    metadata: media.metadata().unwrap().clone(),
+                });
+                return true;
+            }
+            result.ended
+        }
+
         fn dispatch_cmd(&mut self, cmd: AppCommand, tx: &mut Tx) {
+            let seek = matches!(
+                cmd,
+                AppCommand::VideoStepForward
+                    | AppCommand::VideoStepBackward
+                    | AppCommand::VideoSeekMs(_)
+            ) || matches!(cmd, AppCommand::VideoTogglePlay)
+                && self
+                    .controller
+                    .state
+                    .video_transport
+                    .as_ref()
+                    .is_some_and(|v| !v.playing && v.position_ms >= v.track.duration_ms);
             self.controller.dispatch(cmd);
+            self.sync_playback(seek);
             self.sync_pixels();
             self.sync_watcher();
             self.sync_library_thumbnails();
@@ -478,6 +795,24 @@ pub mod native {
 
     fn setup(s: &mut RuneShellState, waker: Waker) {
         let _ = s.waker_slot.set(waker);
+        if s.controller.is_async() {
+            let slot = s.waker_slot.clone();
+            s.controller.enable_async(
+                Arc::new(move || {
+                    if let Some(w) = slot.get() {
+                        w();
+                    }
+                }),
+                || Box::new(rv_platform::FsDirectoryNavigator::new()),
+            );
+            if let Some(target) = s.start.take() {
+                s.controller.dispatch(if target.is_dir() {
+                    AppCommand::LibraryOpenFolder(target)
+                } else {
+                    AppCommand::OpenPath(target)
+                });
+            }
+        }
         s.sync_pixels();
         s.sync_watcher();
         s.sync_library_thumbnails();
@@ -486,7 +821,15 @@ pub mod native {
     fn poll(s: &mut RuneShellState, now_secs: f64, tx: &mut Tx) -> bool {
         let mut changed = false;
 
-        s.controller.poll_background();
+        let previous_media = s.controller.state.active_media.clone();
+        changed |= s.controller.poll_background();
+        if s.controller.state.active_media.as_ref().is_some_and(|m| {
+            previous_media
+                .as_ref()
+                .is_none_or(|old| !Arc::ptr_eq(old, m))
+        }) {
+            s.last_poll_secs = None;
+        }
 
         if let Some(watcher) = &s.watcher {
             let events = watcher.drain_events();
@@ -498,26 +841,31 @@ pub mod native {
             }
         }
 
+        if let Some((folder, watcher)) = &s.library_watcher {
+            if s.controller.state.mode == AppMode::Library
+                && !s.controller.library_busy
+                && !watcher.drain_events().is_empty()
+            {
+                s.controller
+                    .dispatch(AppCommand::LibraryOpenFolder(folder.clone()));
+            }
+        }
         let ready_thumbs = s.thumb_worker.drain_ready();
         if !ready_thumbs.is_empty() {
             for item in ready_thumbs {
-                if s.thumb_pixels.len() >= MAX_CACHED_THUMB_PIXELS {
-                    if let Some(oldest_key) = s.thumb_pixels.keys().next().cloned() {
-                        s.thumb_pixels.remove(&oldest_key);
-                    }
+                if item.width == 0 || !s.thumb_requested.contains(&item.path) {
+                    continue;
                 }
                 s.thumb_pixels.insert(
                     item.path,
-                    Pixels::from_rgba(item.width, item.height, item.rgba),
+                    Pixels::from_shared(item.width, item.height, item.rgba),
                 );
+                changed = true;
             }
-            changed = true;
         }
 
         let elapsed_ms = match s.last_poll_secs {
-            Some(prev) if now_secs >= prev => {
-                (((now_secs - prev) * 1000.0).round() as u32).min(250)
-            }
+            Some(prev) if now_secs >= prev => ((now_secs - prev) * 1000.0).round() as u32,
             _ => 0,
         };
         s.last_poll_secs = Some(now_secs);
@@ -537,30 +885,6 @@ pub mod native {
                 }
             }
 
-            if s.controller
-                .state
-                .video_transport
-                .as_ref()
-                .is_some_and(|v| v.playing)
-            {
-                let prev_pos = s
-                    .controller
-                    .state
-                    .video_transport
-                    .as_ref()
-                    .map_or(0, |v| v.position_ms);
-                s.controller.dispatch(AppCommand::TickVideo { elapsed_ms });
-                let next_pos = s
-                    .controller
-                    .state
-                    .video_transport
-                    .as_ref()
-                    .map_or(0, |v| v.position_ms);
-                if next_pos != prev_pos {
-                    changed = true;
-                }
-            }
-
             if s.controller.state.is_fullscreen && s.controller.state.chrome_visible {
                 let was_visible = s.controller.state.chrome_visible;
                 s.controller
@@ -574,6 +898,7 @@ pub mod native {
         if s.sync_pixels() {
             changed = true;
         }
+        changed |= s.sync_playback(false);
         s.sync_watcher();
         s.sync_library_thumbnails();
         s.sync_window_tx(tx);
@@ -593,6 +918,12 @@ pub mod native {
     }
 
     fn handle_key(s: &mut RuneShellState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if s.controller.state.confirming_delete {
+            if matches!(ev.key, Key::Escape) {
+                s.dispatch_cmd(AppCommand::ConfirmDelete(false), tx);
+            }
+            return true;
+        }
         if ev.is_command(',') {
             s.is_settings_open = !s.is_settings_open;
             return true;
@@ -711,8 +1042,8 @@ pub mod native {
                             factor: 1.25,
                             cursor_nx: 0.5,
                             cursor_ny: 0.5,
-                            viewport_w: 1200.0,
-                            viewport_h: 720.0,
+                            viewport_w: s.viewport[0],
+                            viewport_h: s.viewport[1],
                             dpi_scale: dpi,
                         },
                         tx,
@@ -726,8 +1057,8 @@ pub mod native {
                             factor: 0.8,
                             cursor_nx: 0.5,
                             cursor_ny: 0.5,
-                            viewport_w: 1200.0,
-                            viewport_h: 720.0,
+                            viewport_w: s.viewport[0],
+                            viewport_h: s.viewport[1],
                             dpi_scale: dpi,
                         },
                         tx,
@@ -748,15 +1079,26 @@ pub mod native {
         }
     }
 
+    #[cfg(test)]
     pub fn build_app(
         controller: SessionController,
         shared_frame: SharedFrameHandle,
         codecs: Arc<CodecRegistry>,
         thumb_cache: Arc<dyn ThumbnailCache>,
     ) -> App<RuneShellState> {
+        app_with_target(controller, shared_frame, codecs, thumb_cache, None)
+    }
+    fn app_with_target(
+        controller: SessionController,
+        shared_frame: SharedFrameHandle,
+        codecs: Arc<CodecRegistry>,
+        thumb_cache: Arc<dyn ThumbnailCache>,
+        target: Option<PathBuf>,
+    ) -> App<RuneShellState> {
         let initial_title = controller.state.window_title();
         let initial_scheme = theme_mode_to_color_scheme(controller.state.config.theme);
-        let state = RuneShellState::new(controller, shared_frame, codecs, thumb_cache);
+        let mut state = RuneShellState::new(controller, shared_frame, codecs, thumb_cache);
+        state.start = target;
         let mut spec = AppSpec::without_init(initial_title, (1360.0, 840.0), view);
         spec.min_size = Some((1020.0, 620.0));
         spec.setup = Some(setup);
@@ -770,12 +1112,27 @@ pub mod native {
     }
 
     pub fn launch_rune_window(
-        controller: SessionController,
+        mut controller: SessionController,
         shared_frame: SharedFrameHandle,
         codecs: Arc<CodecRegistry>,
         thumb_cache: Arc<dyn ThumbnailCache>,
+        target: Option<PathBuf>,
     ) {
-        build_app(controller, shared_frame, codecs, thumb_cache).run();
+        controller.enable_async(Arc::new(|| {}), || {
+            Box::new(rv_platform::FsDirectoryNavigator::new())
+        });
+        #[cfg(windows)]
+        rune::set_app_icon_resource(1);
+        #[cfg(target_os = "linux")]
+        {
+            rune::set_app_id("rocketviewer");
+            if let Err(error) =
+                rune::set_app_icon(include_bytes!("../assets/rocketviewer-256.png").to_vec())
+            {
+                tracing::warn!(%error, "Could not set window icon");
+            }
+        }
+        app_with_target(controller, shared_frame, codecs, thumb_cache, target).run();
     }
 
     fn apply_shadows(mut element: El, shadows: &[Shadow]) -> El {
@@ -959,6 +1316,48 @@ pub mod native {
         if ctrl.state.guard.is_prompt_open() {
             root = root.child(build_unsaved_guard_bar(state, &t));
         }
+        if ctrl.state.confirming_delete {
+            root = root.child(
+                row()
+                    .w_full()
+                    .items_center()
+                    .padding(8.)
+                    .gap(10.)
+                    .fill(t.raised)
+                    .child(
+                        text(
+                            loc.translate("confirm-delete", &[("name", ctrl.state.window_title())]),
+                        )
+                        .color(k.c.text_base)
+                        .grow(1.)
+                        .truncate(),
+                    )
+                    .child(pill_btn(
+                        &t,
+                        PillButtonSpec {
+                            key: "confirm-delete",
+                            label: loc.translate("action-delete", &[]),
+                            size: ControlSize::Small,
+                            variant: ButtonVariant::Danger,
+                            active: false,
+                            disabled: false,
+                            cmd: AppCommand::ConfirmDelete(true),
+                        },
+                    ))
+                    .child(pill_btn(
+                        &t,
+                        PillButtonSpec {
+                            key: "cancel-delete",
+                            label: loc.translate("guard-cancel", &[]),
+                            size: ControlSize::Small,
+                            variant: ButtonVariant::Ghost,
+                            active: false,
+                            disabled: false,
+                            cmd: AppCommand::ConfirmDelete(false),
+                        },
+                    )),
+            );
+        }
 
         let body = match ctrl.state.mode {
             AppMode::Viewer => build_viewer_body(state, &t, show_chrome, vp_size, dpi_scale),
@@ -1083,7 +1482,11 @@ pub mod native {
         let ctrl = &state.controller;
         let loc = ctrl.localizer();
         let k = &t.kit;
-        let has_media = ctrl.state.active_media.is_some();
+        let has_media = ctrl.state.mode == AppMode::Viewer
+            && ctrl.state.active_media.is_some()
+            && !ctrl.state.is_loading
+            && !ctrl.state.is_saving;
+        let file_actions = has_media && ctrl.state.active_path.is_some() && !ctrl.state.conflicted;
 
         let make_mode_btn =
             |key: &'static str, label: String, glyph: &'static Icon, mode: AppMode| {
@@ -1192,7 +1595,7 @@ pub mod native {
                     size: ControlSize::Regular,
                     variant: IconButtonVariant::Ghost,
                     active: ctrl.state.is_favorite,
-                    disabled: !has_media,
+                    disabled: !file_actions,
                     cmd: AppCommand::ToggleFavorite,
                 },
             ))
@@ -1206,7 +1609,7 @@ pub mod native {
                     size: ControlSize::Regular,
                     variant: IconButtonVariant::Ghost,
                     active: false,
-                    disabled: !has_media,
+                    disabled: !file_actions,
                     cmd: AppCommand::RevealInFileManager,
                 },
             ))
@@ -1220,7 +1623,7 @@ pub mod native {
                     size: ControlSize::Regular,
                     variant: IconButtonVariant::Ghost,
                     active: false,
-                    disabled: !has_media,
+                    disabled: !file_actions,
                     cmd: AppCommand::OpenWith,
                 },
             ))
@@ -1262,7 +1665,7 @@ pub mod native {
                     size: ControlSize::Regular,
                     variant: IconButtonVariant::GhostDanger,
                     active: false,
-                    disabled: !has_media,
+                    disabled: !file_actions,
                     cmd: AppCommand::RequestDeleteCurrent,
                 },
             ));
@@ -1734,26 +2137,45 @@ pub mod native {
             })
             .build(k);
 
-        let supported_image_count = rv_domain::ImageFormatKind::supported_image_extensions().len();
-        let assign_images_button = Button::new(loc.translate("action-assign-image-files", &[]))
-            .icon(&icons::EXTERNAL_LINK)
-            .control_size(ControlSize::Regular)
-            .variant(ButtonVariant::Submit)
-            .on_press(|s: &mut RuneShellState, tx: &mut Tx| {
-                s.dispatch_cmd(AppCommand::RegisterImageAssociations, tx);
-            })
-            .build(k)
-            .key("btn-settings-associations")
-            .keyboard_focus_only();
+        let portable = rv_platform::shell::is_portable();
+        let key = |normal, windows| if cfg!(windows) { windows } else { normal };
+        let assign_images_button = Button::new(
+            loc.translate(key("action-assign-image-files", "action-default-apps"), &[]),
+        )
+        .disabled(portable)
+        .icon(&icons::EXTERNAL_LINK)
+        .control_size(ControlSize::Regular)
+        .variant(ButtonVariant::Submit)
+        .on_press(|s: &mut RuneShellState, tx: &mut Tx| {
+            s.dispatch_cmd(AppCommand::RegisterImageAssociations, tx);
+        })
+        .build(k)
+        .key("btn-settings-associations")
+        .keyboard_focus_only();
 
         let mut associations_card_body = col().w_full().child(
             settings_described_row(
                 k,
                 Some(&icons::IMAGE),
-                loc.translate("settings-default-image-viewer", &[]),
                 loc.translate(
-                    "settings-default-image-viewer-hint",
-                    &[("count", supported_image_count.to_string())],
+                    key("settings-default-image-viewer", "settings-media-files"),
+                    &[],
+                ),
+                loc.translate(
+                    if portable {
+                        "settings-portable-associations"
+                    } else {
+                        key(
+                            "settings-default-image-viewer-hint",
+                            "settings-windows-associations",
+                        )
+                    },
+                    &[(
+                        "count",
+                        rv_domain::ImageFormatKind::supported_image_extensions()
+                            .len()
+                            .to_string(),
+                    )],
                 ),
                 assign_images_button,
             )
@@ -1775,7 +2197,11 @@ pub mod native {
                 &icons::CHECK_CIRCLE
             };
             let detail = notice.detail.clone().unwrap_or_default();
-            let message = loc.translate(&notice.message_key, &[("detail", detail)]);
+            let message = if cfg!(windows) && !notice.is_error {
+                loc.translate("notice-default-apps", &[])
+            } else {
+                loc.translate(&notice.message_key, &[("detail", detail)])
+            };
             associations_card_body = associations_card_body.child(
                 row()
                     .key("settings-associations-status")
@@ -1954,6 +2380,30 @@ pub mod native {
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "image".to_string());
         let body = loc.translate("guard-body", &[("filename", filename)]);
+        let can_overwrite = ctrl.state.active_path.is_some()
+            && !ctrl.state.conflicted
+            && ctrl
+                .state
+                .active_media
+                .as_ref()
+                .and_then(|m| m.metadata())
+                .is_some_and(|m| {
+                    m.bit_depth <= 8
+                        && m.frame_count == 1
+                        && !m.is_animated
+                        && !m.is_read_only
+                        && m.format.is_encodable_in_place()
+                });
+        let can_overwrite = can_overwrite
+            && !matches!(
+                ctrl.state.guard.pending_action(),
+                Some(rv_domain::PendingAction::DeleteCurrent)
+            );
+        let body = if can_overwrite {
+            format!("{} {}", loc.translate("overwrite-loss", &[]), body)
+        } else {
+            body
+        };
 
         row()
             .key("rv-unsaved-bar")
@@ -1981,7 +2431,7 @@ pub mod native {
                     size: ControlSize::Small,
                     variant: ButtonVariant::Submit,
                     active: false,
-                    disabled: false,
+                    disabled: !can_overwrite,
                     cmd: AppCommand::ResolveUnsavedGuard(UnsavedDecision::OverwriteOriginal),
                 },
             ))
@@ -1990,13 +2440,14 @@ pub mod native {
                     .control_size(ControlSize::Small)
                     .variant(ButtonVariant::Neutral)
                     .on_press(|s: &mut RuneShellState, tx: &mut Tx| {
-                        let copy_target = s
-                            .controller
-                            .state
-                            .active_path
-                            .as_ref()
-                            .map(|p| rv_codecs::suggest_copy_path(p))
-                            .unwrap_or_else(|| PathBuf::from("copy.png"));
+                        let copy_target = match s.controller.pick_guard_copy() {
+                            Ok(Some(target)) => target,
+                            Ok(None) => return,
+                            Err(e) => {
+                                s.dispatch_cmd(AppCommand::ActionFailed(e), tx);
+                                return;
+                            }
+                        };
                         s.dispatch_cmd(
                             AppCommand::ResolveUnsavedGuard(UnsavedDecision::SaveCopy(copy_target)),
                             tx,
@@ -2318,6 +2769,11 @@ pub mod native {
 
         let mut viewport = el()
             .key("rv-viewport")
+            .on_layout_tx(|s: &mut RuneShellState, rect, tx| {
+                s.viewport = [rect[2].max(1.), rect[3].max(1.)];
+                s.dpi = tx.scale();
+                s.update_tiles();
+            })
             .w_full()
             .grow(1.0)
             .min_w(0.0)
@@ -2339,12 +2795,16 @@ pub mod native {
 
         viewport = viewport
             .on_double_press(|s: &mut RuneShellState, tx: &mut Tx| {
-                if !s.controller.state.is_crop_mode && s.controller.state.active_media.is_some() {
+                if !s.controller.state.is_crop_mode
+                    && (s.controller.state.active_media.is_some()
+                        || s.controller.state.preview.is_some())
+                {
                     s.dispatch_cmd(AppCommand::ToggleZoomFitOrActual, tx);
                 }
             })
             .on_wheel(move |s: &mut RuneShellState, ev: WheelEvent, tx: &mut Tx| {
-                if s.controller.state.active_media.is_none() {
+                if s.controller.state.active_media.is_none() && s.controller.state.preview.is_none()
+                {
                     return false;
                 }
                 let raw = ev.ticks.map_or(-ev.dy / 60.0, |t| -t);
@@ -2430,7 +2890,7 @@ pub mod native {
                 s.dispatch_cmd(AppCommand::PointerMoved, tx);
             });
 
-        if has_media {
+        if has_media || ctrl.state.preview.is_some() {
             if let Some((left, top, draw_w, draw_h, nearest)) =
                 compute_viewport_image_rect(state, vp_w, vp_h, dpi_scale)
             {
@@ -2439,13 +2899,17 @@ pub mod native {
                 } else {
                     ImageFilter::Linear
                 };
-                viewport = viewport.child(
-                    el().key("rv-image")
-                        .absolute(left, top)
-                        .size(draw_w, draw_h)
-                        .pixels(&state.display_pixels)
-                        .image_filter(filter),
-                );
+                if let Some(tiles) = state.tiles.as_ref().filter(|t| t.ready()) {
+                    viewport = tiles.draw(viewport, [left, top, draw_w, draw_h], filter);
+                } else {
+                    viewport = viewport.child(
+                        el().key("rv-image")
+                            .absolute(left, top)
+                            .size(draw_w, draw_h)
+                            .pixels(&state.display_pixels)
+                            .image_filter(filter),
+                    );
+                }
 
                 if ctrl.state.is_crop_mode {
                     let r = ctrl.state.crop_draft;
@@ -2945,6 +3409,35 @@ pub mod native {
                     disabled: false,
                     cmd: AppCommand::VideoToggleMute,
                 },
+            ))
+            .child(pill_btn(
+                t,
+                PillButtonSpec {
+                    key: "vid-down",
+                    label: "−".into(),
+                    size: ControlSize::Small,
+                    variant: ButtonVariant::Ghost,
+                    active: false,
+                    disabled: vid.volume_pct == 0,
+                    cmd: AppCommand::VideoSetVolume(vid.volume_pct.saturating_sub(5)),
+                },
+            ))
+            .child(
+                text(format!("{}%", vid.volume_pct))
+                    .font(k.ty.mono)
+                    .color(k.c.text_muted),
+            )
+            .child(pill_btn(
+                t,
+                PillButtonSpec {
+                    key: "vid-up",
+                    label: "+".into(),
+                    size: ControlSize::Small,
+                    variant: ButtonVariant::Ghost,
+                    active: false,
+                    disabled: vid.volume_pct == 100,
+                    cmd: AppCommand::VideoSetVolume(vid.volume_pct.saturating_add(5)),
+                },
             ));
 
         row()
@@ -2994,7 +3487,7 @@ pub mod native {
             )
     }
 
-    fn build_library_body(state: &RuneShellState, t: &StudioTheme) -> El {
+    fn build_library_body(state: &RuneShellState, t: &std::rc::Rc<StudioTheme>) -> El {
         let ctrl = &state.controller;
         let loc = ctrl.localizer();
         let k = &t.kit;
@@ -3067,7 +3560,7 @@ pub mod native {
             .child(sidebar_scroll);
 
         // Right filter bar + responsive thumbnail grid
-        let filtered = lib.filtered_entries();
+        let filtered = &lib.indices;
         let fav_icon = if lib.favorites_only {
             &icons::STAR_FILLED
         } else {
@@ -3179,75 +3672,94 @@ pub mod native {
                         .color(k.c.text_muted),
                 )
         } else {
-            let mut grid_box = el()
+            let theme = t.clone();
+            let grid_box = col()
+                .key("rv-lib-grid")
                 .w_full()
-                .padding(16.0)
-                .auto_fill_columns(200.0)
-                .gap(14.0);
-            for (idx, entry) in filtered.into_iter().take(MAX_QUEUED_THUMBS).enumerate() {
-                let open_path = entry.path.clone();
-                let thumb_box = match state.thumb_pixels.get(&entry.path) {
-                    Some(px) => el()
-                        .w_full()
-                        .h(144.0)
-                        .radius(k.radius.sm)
-                        .fill(t.canvas)
-                        .pixels_fit(px, rune::SurfaceFit::Fit),
-                    None => row()
-                        .w_full()
-                        .h(144.0)
-                        .center()
-                        .radius(k.radius.sm)
-                        .fill(t.canvas)
-                        .child(icon(&icons::IMAGE, 32.0).color(k.c.icon_faint)),
-                };
-                let mut meta_row = row()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .gap(6.0)
-                    .child(
-                        text(entry.file_name.clone())
-                            .font(k.ty.small_medium)
-                            .color(k.c.text_base)
-                            .truncate()
-                            .grow(1.0),
-                    );
-                if entry.is_favorite {
-                    meta_row =
-                        meta_row.child(icon(&icons::STAR_FILLED, 15.0).color(k.c.warning.icon));
-                }
-                let card = col()
-                    .key(format!("lib-card-{idx}"))
-                    .padding(10.0)
-                    .gap(8.0)
-                    .radius(k.radius.lg)
-                    .fill(t.raised)
-                    .border(1.0, t.border)
-                    .hover(k.c.hover)
-                    .hover_border(t.accent.alpha(0.65))
-                    .press_fill(k.c.pressed)
-                    .role("button")
-                    .label(entry.file_name.clone())
-                    .focusable(true)
-                    .focus_ring(2.0, -2.0, k.c.border_focus)
-                    .on_press(move |s: &mut RuneShellState, tx: &mut Tx| {
-                        s.dispatch_cmd(AppCommand::OpenPath(open_path.clone()), tx);
-                    })
-                    .keyboard_focus_only()
-                    .child(thumb_box)
-                    .child(meta_row)
-                    .child(
-                        text(format!(
-                            "{}  ·  {}",
-                            entry.format.display_name(),
-                            loc.format_file_size(entry.file_size)
-                        ))
-                        .font(k.ty.small)
-                        .color(k.c.text_muted),
-                    );
-                grid_box = grid_box.child(card);
-            }
+                .padding(16.)
+                .gap(14.)
+                .virtual_grid(
+                    filtered.len(),
+                    (200., 224.),
+                    |s: &RuneShellState, i| {
+                        let lib = &s.controller.state.library;
+                        format!("{}-{}", lib.revision, lib.indices[i]).into()
+                    },
+                    move |state: &RuneShellState, idx| {
+                        let lib = &state.controller.state.library;
+                        let entry = &lib.entries[lib.indices[idx]];
+                        let t = &theme;
+                        let k = &t.kit;
+                        let loc = state.controller.localizer();
+                        let open_path = entry.path.clone();
+                        let thumb_box = match state.thumb_pixels.get(&entry.path) {
+                            Some(px) => el()
+                                .w_full()
+                                .h(144.0)
+                                .radius(k.radius.sm)
+                                .fill(t.canvas)
+                                .pixels_fit(px, rune::SurfaceFit::Fit),
+                            None => row()
+                                .w_full()
+                                .h(144.0)
+                                .center()
+                                .radius(k.radius.sm)
+                                .fill(t.canvas)
+                                .child(icon(&icons::IMAGE, 32.0).color(k.c.icon_faint)),
+                        };
+                        let mut meta_row = row()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .gap(6.0)
+                            .child(
+                                text(entry.file_name.clone())
+                                    .font(k.ty.small_medium)
+                                    .color(k.c.text_base)
+                                    .truncate()
+                                    .grow(1.0),
+                            );
+                        if entry.is_favorite {
+                            meta_row = meta_row
+                                .child(icon(&icons::STAR_FILLED, 15.0).color(k.c.warning.icon));
+                        }
+                        let card = col()
+                            .key(format!("lib-card-{idx}"))
+                            .padding(10.0)
+                            .gap(8.0)
+                            .radius(k.radius.lg)
+                            .fill(t.raised)
+                            .border(1.0, t.border)
+                            .hover(k.c.hover)
+                            .hover_border(t.accent.alpha(0.65))
+                            .press_fill(k.c.pressed)
+                            .role("button")
+                            .label(entry.file_name.clone())
+                            .focusable(true)
+                            .focus_ring(2.0, -2.0, k.c.border_focus)
+                            .on_press(move |s: &mut RuneShellState, tx: &mut Tx| {
+                                s.dispatch_cmd(AppCommand::OpenPath(open_path.clone()), tx);
+                            })
+                            .keyboard_focus_only()
+                            .child(thumb_box)
+                            .child(meta_row)
+                            .child(
+                                text(format!(
+                                    "{}  ·  {}",
+                                    entry.format.display_name(),
+                                    loc.format_file_size(entry.file_size)
+                                ))
+                                .font(k.ty.small)
+                                .color(k.c.text_muted),
+                            );
+                        card
+                    },
+                )
+                .on_visible_rows_detail(|s: &mut RuneShellState, range| {
+                    s.visible = range.overlapping;
+                    s.sync_library_thumbnails();
+                    false
+                });
             col()
                 .key("rv-lib-grid-scroll")
                 .w_full()
@@ -3400,7 +3912,7 @@ pub mod native {
             let img = DecodedImage {
                 width: w,
                 height: h,
-                rgba,
+                rgba: rgba.into(),
                 metadata: MediaMetadata {
                     path: path.to_path_buf(),
                     file_size_bytes: 0,
@@ -3592,6 +4104,61 @@ pub mod native {
         }
 
         #[test]
+        fn library_scroll_requests_thumbnails_past_the_first_256_items() {
+            let dir = tempdir().unwrap();
+            let reg = Arc::new(CodecRegistry::with_defaults());
+            let repo = Arc::new(SqliteFavoritesRepo::open_in_memory().unwrap());
+            let (renderer, shared) = RunePixelsRenderer::new();
+            let mut ctrl = SessionController::new(
+                AppConfig::default(),
+                reg.clone(),
+                Box::new(FsDirectoryNavigator::new()),
+                repo.clone(),
+                Arc::new(MockPlatformShell::new(false)),
+                Box::new(FluentLocalizer::new(Some("en-US")).unwrap()),
+                Box::new(renderer),
+                None,
+            );
+            ctrl.state.mode = AppMode::Library;
+            let lib = &mut ctrl.state.library;
+            lib.current_folder = Some(dir.path().into());
+            for i in 0..320 {
+                let file_name = format!("photo{i}.png");
+                lib.entries.push(LibraryEntry {
+                    path: dir.path().join(&file_name),
+                    file_name,
+                    file_size: 0,
+                    modified_epoch_nanos: 0,
+                    format: rv_domain::ImageFormatKind::Png,
+                    is_favorite: false,
+                });
+            }
+            lib.reindex();
+            let app = build_app(ctrl, shared, reg, repo);
+            let mut rt = app.headless_runtime((1020., 620.), Env::new(true, 1.));
+            rt.frame(0.);
+            let rect = rt.presented("rv-lib-grid-scroll").unwrap().0;
+            assert!(rt.state.thumb_requested.len() < 64);
+            for _ in 0..10 {
+                rt.wheel(rect[0] + 90., rect[1] + 40., -5000.);
+                rt.frame(0.1);
+            }
+            for _ in 0..12 {
+                rt.frame(0.1);
+            }
+            assert!(rt.state.visible.end > 256, "{:?}", rt.state.visible);
+            assert!(rt.state.thumb_requested.len() < 64);
+            assert!(
+                rt.state
+                    .thumb_requested
+                    .iter()
+                    .any(|p| p == &rt.state.controller.state.library.entries[319].path),
+                "{:?}",
+                rt.state.visible
+            );
+        }
+
+        #[test]
         fn headless_studio_layout_fits_min_size_across_locales_and_reacts_to_os_accent() {
             let dir = tempdir().unwrap();
             let codecs = Arc::new(CodecRegistry::with_defaults());
@@ -3709,15 +4276,16 @@ pub mod native {
 
                 // Fullscreen hides integrated titlebar immediately; poll auto-hide hides remaining chrome
                 rt.click("btn-fullscreen");
-                rt.frame(1.7);
-                rt.frame(2.2);
+                // Rune takes elapsed seconds per frame, not absolute timestamps.
+                rt.frame(0.1);
+                rt.frame(0.5);
                 assert!(rt.presented("rv-titlebar").is_none());
                 assert!(rt.presented("rv-toolbar").is_some());
-                let mut t_secs = 2.2;
-                for _ in 0..14 {
-                    t_secs += 0.25;
-                    rt.frame(t_secs);
+                for _ in 0..7 {
+                    rt.frame(0.25);
                 }
+                assert!(rt.presented("rv-toolbar").is_some());
+                rt.frame(0.25);
                 assert!(rt.presented("rv-toolbar").is_none());
                 assert!(rt.presented("rv-edit-rail").is_none());
                 assert!(rt.presented("rv-status-bar").is_none());
@@ -3725,16 +4293,14 @@ pub mod native {
                     key: Key::Escape,
                     mods: Mods::NONE,
                 });
-                t_secs += 0.1;
-                rt.frame(t_secs);
+                rt.frame(0.1);
                 assert!(rt.presented("rv-titlebar").is_some());
 
                 // Live OS accent color changes re-render cleanly across Dark and Light themes
                 let violet = Color::srgb(0xAC8CFF);
                 let amber = Color::srgb(0xFFB900);
                 rt.set_system_accent(rune::SystemAccent::new(amber, violet));
-                t_secs += 0.1;
-                rt.frame(t_secs);
+                rt.frame(0.1);
                 assert!(rt.presented("rv-toolbar").is_some());
 
                 rt.state
@@ -3744,8 +4310,7 @@ pub mod native {
                     Color::srgb(0x0078D4),
                     Color::srgb(0x60CDFF),
                 ));
-                t_secs += 0.1;
-                rt.frame(t_secs);
+                rt.frame(0.1);
                 assert!(rt.presented("rv-toolbar").is_some());
             }
         }

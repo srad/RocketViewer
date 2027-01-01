@@ -2,59 +2,81 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="RocketViewer"
            Manufacturer="srad"
-           Version="1.0.0.0"
+           ProductCode="$(var.ProductCode)"
+           Language="!(loc.Lcid)"
+           Version="$(var.Version)"
            UpgradeCode="C7E1A308-9C4D-4F31-9B18-8E7015E2D9A1"
            Scope="perUser">
-    <MajorUpgrade DowngradeErrorMessage="A newer version of RocketViewer is already installed." />
+    <MajorUpgrade Schedule="afterInstallInitialize" IgnoreLanguage="yes"
+                  AllowSameVersionUpgrades="$(var.PreRelease)" DowngradeErrorMessage="!(loc.Downgrade)" />
+    <Icon Id="RocketViewer.ico" SourceFile="$(var.Assets)\rocketviewer.ico" />
+    <Property Id="ARPPRODUCTICON" Value="RocketViewer.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/srad/RocketViewer" />
+    <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLFOLDER]" After="CostFinalize" Sequence="execute" />
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="DisableShutdown" />
+    <UIRef Id="RocketViewerUI" />
     <MediaTemplate EmbedCab="yes" />
 
+    <!-- Resolve the shared Programs parent without claiming ownership of it. -->
+    <SetProperty Id="INSTALLFOLDER" Value="[LocalAppDataFolder]Programs\RocketViewer" Before="CostFinalize" Sequence="both" />
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="INSTALLFOLDER" Name="RocketViewer">
-        <Component Id="MainExecutable" Guid="*">
-          <File Id="RocketViewerExe" Source="..\..\target\release\rocketviewer.exe" KeyPath="yes" />
-          <ProgId Id="RocketViewer.Image" Description="RocketViewer Media File">
-            <Extension Id="png"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
-            <Extension Id="apng"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
-            <Extension Id="jpg"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
-            <Extension Id="jpeg"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
-            <Extension Id="jpe"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
-            <Extension Id="jfif"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
-            <Extension Id="webp"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
-            <Extension Id="gif"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
-            <Extension Id="bmp"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
-            <Extension Id="dib"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
-            <Extension Id="tif"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
-            <Extension Id="tiff"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
-            <Extension Id="tga"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
-            <Extension Id="qoi"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
-            <Extension Id="ico"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
-            <Extension Id="cur"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
-            <Extension Id="hdr"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
-            <Extension Id="ppm"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
-            <Extension Id="pgm"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
-            <Extension Id="pbm"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
-            <Extension Id="pnm"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
-            <Extension Id="svg"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
-            <Extension Id="dng"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
-            <Extension Id="cr2"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
-            <Extension Id="cr3"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
-            <Extension Id="nef"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
-            <Extension Id="arw"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
-            <Extension Id="raf"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
-            <Extension Id="orf"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
-            <Extension Id="rw2"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
-            <Extension Id="mp4"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
-            <Extension Id="mkv"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
-            <Extension Id="webm"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
-            <Extension Id="mov"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
-            <Extension Id="avi"><Verb Id="open" Command="Open" TargetFile="RocketViewerExe" Argument='"%1"' /></Extension>
-          </ProgId>
+        <Component Id="MainExecutable" Guid="$(var.ComponentGuid)">
+          <RegistryValue Root="HKCU" Key="Software\srad\RocketViewer" Name="InstallDir" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+          <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+          <File Id="RocketViewerExe" Source="$(var.OutputDir)\rocketviewer.exe" />
+          <File Id="PlaybackRuntime" Source="$(var.OutputDir)\libmpv-2.dll" />
+          <File Id="PlaybackNotice" Source="$(var.SourceDir)\playback-notice.txt" />
+          <File Id="RocketViewerLicense" Source="$(var.SourceDir)\..\..\LICENSE-MIT" />
+          <RegistryKey Root="HKCU" Key="Software\Classes\RocketViewer.Image">
+            <RegistryValue Type="string" Value="!(loc.Media)" />
+            <RegistryValue Key="Application" Name="ApplicationName" Type="string" Value="RocketViewer" />
+            <RegistryValue Key="Application" Name="ApplicationIcon" Type="string" Value='"[#RocketViewerExe]",0' />
+            <RegistryValue Key="DefaultIcon" Type="string" Value='"[#RocketViewerExe]",0' />
+            <RegistryValue Key="shell\open\command" Type="string" Value='"[#RocketViewerExe]" "%1"' />
+          </RegistryKey>
+          <RegistryValue Root="HKCU" Key="Software\RegisteredApplications" Name="RocketViewer" Type="string" Value="Software\RocketViewer\Capabilities" />
+          <RegistryKey Root="HKCU" Key="Software\RocketViewer\Capabilities">
+            <RegistryValue Name="ApplicationName" Type="string" Value="RocketViewer" />
+            <RegistryValue Name="ApplicationDescription" Type="string" Value="!(loc.Description)" />
+            <RegistryValue Name="ApplicationIcon" Type="string" Value='"[#RocketViewerExe]",0' />
+            <?foreach ext in $(var.Extensions) ?>
+            <RegistryValue Key="FileAssociations" Name=".$(var.ext)" Type="string" Value="RocketViewer.Image" />
+            <?endforeach?>
+          </RegistryKey>
+          <RegistryKey Root="HKCU" Key="Software\Classes">
+            <RegistryValue Key="Applications\rocketviewer.exe" Name="FriendlyAppName" Type="string" Value="RocketViewer" />
+            <RegistryValue Key="Applications\rocketviewer.exe\shell\open\command" Type="string" Value='"[#RocketViewerExe]" "%1"' />
+            <?foreach ext in $(var.Extensions) ?>
+            <RegistryValue Key=".$(var.ext)\OpenWithProgids" Name="RocketViewer.Image" Type="string" Value="" />
+            <RegistryValue Key="Applications\rocketviewer.exe\SupportedTypes" Name=".$(var.ext)" Type="string" Value="" />
+            <?endforeach?>
+          </RegistryKey>
         </Component>
       </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="RocketMenu" Name="RocketViewer">
+        <Component Id="MenuLinks" Guid="85C668AC-883B-412E-8CA5-5C367903C194">
+          <RegistryValue Root="HKCU" Key="Software\srad\RocketViewer" Name="Menu" Value="1" Type="integer" KeyPath="yes" />
+          <Shortcut Id="Launch" Name="RocketViewer" Target="[INSTALLFOLDER]rocketviewer.exe" WorkingDirectory="INSTALLFOLDER" Icon="RocketViewer.ico" />
+          <Shortcut Id="Uninstall" Name="!(loc.Uninstall)" Target="[System64Folder]msiexec.exe" Arguments="/x [ProductCode]" />
+          <RemoveFolder Id="RemoveMenu" On="uninstall" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="DesktopFolder">
+      <Component Id="DesktopLink" Guid="551EA072-CC1D-45E3-98A7-BFF4E3D0CBB1">
+        <RegistryValue Root="HKCU" Key="Software\srad\RocketViewer" Name="Desktop" Value="1" Type="integer" KeyPath="yes" />
+        <Shortcut Id="DesktopLaunch" Name="RocketViewer" Target="[INSTALLFOLDER]rocketviewer.exe" WorkingDirectory="INSTALLFOLDER" Icon="RocketViewer.ico" />
+      </Component>
     </StandardDirectory>
 
     <Feature Id="ProductFeature" Title="RocketViewer" Level="1">
       <ComponentRef Id="MainExecutable" />
     </Feature>
+    <Feature Id="StartMenu" Title="!(loc.Menu)" Level="1"><ComponentRef Id="MenuLinks" /></Feature>
+    <Feature Id="Desktop" Title="!(loc.Desktop)" Level="2"><ComponentRef Id="DesktopLink" /></Feature>
   </Package>
 </Wix>

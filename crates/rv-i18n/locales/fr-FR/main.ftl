@@ -1,4 +1,7 @@
 app-name = RocketViewer
+file-conflict = Fichier modifié ailleurs. Enregistrez une copie ou rouvrez-le.
+confirm-delete = Mettre { $name } à la corbeille ?
+overwrite-loss = Écraser peut supprimer les métadonnées ou recompresser le JPEG.
 app-untitled = RocketViewer
 
 action-prev = Précédent
@@ -94,6 +97,11 @@ settings-behavior = Comportement et export
 settings-wrap-navigation = Boucler la navigation
 settings-jpeg-quality = Qualité JPEG
 settings-file-associations = Associations de fichiers
+settings-media-files = Images et vidéos
+settings-windows-associations = Choisissez dans les paramètres Windows les images et vidéos à ouvrir avec RocketViewer.
+settings-portable-associations = Installez RocketViewer pour associer les fichiers.
+action-default-apps = Choisir les applications
+notice-default-apps = Vérifiez les types de fichiers dans les paramètres Windows.
 settings-default-image-viewer = Fichiers image pris en charge
 settings-default-image-viewer-hint = Associer les { $count } formats d'image pris en charge (PNG, JPEG, WebP, GIF, SVG, RAW, etc.) à RocketViewer.
 settings-diagnostics = Diagnostics

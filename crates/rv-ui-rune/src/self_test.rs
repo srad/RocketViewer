@@ -28,7 +28,10 @@ pub fn run_self_test() -> Result<Vec<String>, String> {
     log_cfg.log_to_stderr = false;
     log_cfg.install_panic_hook = false;
     let log_guard = init_logging(&log_cfg).map_err(|e| format!("logging init failed: {e}"))?;
-    tracing::info!("rocketviewer v1.0.0 12-stage self-test started");
+    tracing::info!(
+        "rocketviewer v{} 12-stage self-test started",
+        env!("CARGO_PKG_VERSION")
+    );
     report.push("[PASS 01/12] rv-logging: non-blocking rolling file logger initialized".into());
 
     let mut reg = CodecRegistry::with_defaults();
@@ -162,7 +165,7 @@ pub fn run_self_test() -> Result<Vec<String>, String> {
     ctrl.dispatch(AppCommand::CopyFullPathToClipboard);
     ctrl.dispatch(AppCommand::OpenLogFolder);
     ctrl.dispatch(AppCommand::PasteFromClipboard);
-    if ctrl.state.active_path.as_deref() != Some(Path::new("clipboard.png")) {
+    if ctrl.state.active_path.is_some() || ctrl.state.active_media.is_none() {
         return Err("clipboard paste failed".into());
     }
     report.push(
@@ -231,7 +234,7 @@ pub fn run_self_test() -> Result<Vec<String>, String> {
             edit_stack: stack,
         })
         .ok_or("reference render failed")?;
-    if gpu_ref != cpu.rgba {
+    if gpu_ref != cpu.rgba.as_ref() {
         return Err("GPU reference shader pixel mismatch vs CPU baker".into());
     }
     report.push(
@@ -259,7 +262,7 @@ fn create_pattern_image(
     let img = DecodedImage {
         width: w,
         height: h,
-        rgba,
+        rgba: rgba.into(),
         metadata: MediaMetadata {
             path: path.to_path_buf(),
             file_size_bytes: 0,

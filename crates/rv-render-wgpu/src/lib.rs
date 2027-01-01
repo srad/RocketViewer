@@ -40,7 +40,7 @@ mod tests {
         DecodedImage {
             width: w,
             height: h,
-            rgba,
+            rgba: rgba.into(),
             metadata: MediaMetadata {
                 path: PathBuf::from("quad.png"),
                 file_size_bytes: (w * h * 4) as u64,
@@ -100,7 +100,7 @@ mod tests {
                 edit_stack: stack,
             })
             .unwrap();
-        assert_eq!(gpu_ref, cpu.rgba);
+        assert_eq!(gpu_ref, cpu.rgba.as_ref());
     }
 
     #[test]
@@ -123,7 +123,7 @@ mod tests {
         let img = DecodedImage {
             width: w,
             height: h,
-            rgba,
+            rgba: rgba.into(),
             metadata: MediaMetadata {
                 path: PathBuf::from("unique.png"),
                 file_size_bytes: (w * h * 4) as u64,
@@ -181,7 +181,7 @@ mod tests {
                     edit_stack: stack,
                 })
                 .unwrap();
-            assert_eq!(gpu_ref, cpu.rgba);
+            assert_eq!(gpu_ref, cpu.rgba.as_ref());
         }
 
         // Non-1:1 viewport renders image at exact 1:1 physical pixel size centered in viewport
