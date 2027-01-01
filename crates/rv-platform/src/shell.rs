@@ -137,40 +137,6 @@ pub fn is_portable() -> bool {
     *PORTABLE.get_or_init(|| std::env::current_exe().is_ok_and(|exe| portable_executable(&exe)))
 }
 
-// Only the MSI owns the registration. Windows always asks the user to select defaults.
-#[cfg(windows)]
-pub fn open_default_apps() -> DomainResult<()> {
-    if is_portable() {
-        return Err(portable_association_error());
-    }
-    let mut command = Command::new("powershell.exe");
-    let status = configure_hidden_command(&mut command)
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            DEFAULT_APPS_SCRIPT,
-        ])
-        .status();
-    match status {
-        Ok(code) if code.success() => Ok(()),
-        result => Err(AppError::OsActionFailed {
-            action: "open_default_apps".into(),
-            reason: format!("Could not open Default Apps: {result:?}"),
-        }),
-    }
-}
-
-#[cfg(any(windows, test))]
-pub const DEFAULT_APPS_SCRIPT: &str = r#"
-$ErrorActionPreference = 'Stop'
-try {
-    Start-Process 'ms-settings:defaultapps?registeredAppUser=RocketViewer'
-} catch {
-    Start-Process 'ms-settings:defaultapps'
-}
-"#;
-
 fn portable_association_error() -> AppError {
     AppError::OsActionFailed {
         action: "register_image_file_associations".into(),
@@ -523,7 +489,10 @@ impl PlatformShell for SystemPlatformShell {
         }
         #[cfg(windows)]
         {
-            open_default_apps()
+            Err(AppError::OsActionFailed {
+                action: "register_image_file_associations".into(),
+                reason: "Choose file types in Windows Settings.".into(),
+            })
         }
 
         #[cfg(target_os = "linux")]

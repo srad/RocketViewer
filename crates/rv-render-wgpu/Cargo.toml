@@ -11,8 +11,6 @@ description = "UI-agnostic WGSL viewport/histogram/video shaders, tiled texture 
 [dependencies]
 rv-domain.workspace = true
 bytemuck.workspace = true
-thiserror.workspace = true
-tracing.workspace = true
 
 [dev-dependencies]
 rv-codecs.workspace = true

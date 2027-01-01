@@ -37,6 +37,4 @@ ffmpeg -nostdin -f lavfi -i testsrc2=size=320x240:rate=30 -f lavfi -i sine=frequ
 cargo test --locked -p rv-ui-rune --features rune-ui native_playback -- --ignored
 ```
 
-The [verification guide](../TESTING.md) records package and installer results for 0.1.0. Confirm the runtime builds' redistribution terms and corresponding source before publishing.
-
 For desktop qualification, record process start to first visible preview and full image, key press to presented image while browsing in both directions, and frame intervals during zoom, pan and Library scrolling. Compare cold and warm runs with the same monitor, scaling, GPU, dataset and storage. Include a large rotated JPEG, transparent PNG, multi-page TIFF, animation and mixed folder. Capture peak working set and GPU memory as well as p50, p95 and p99 latency. Tile and cache limits are independent. Full source images are decoded in memory and software video rendering can be CPU intensive. No display latency, process-wide memory bound or real-time playback rate is established by the CPU measurements.

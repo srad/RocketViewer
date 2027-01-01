@@ -2,7 +2,9 @@
   <Fragment>
     <WixVariable Id="WixUIDialogBmp" Value="$(var.Assets)\wizard-312.bmp" />
     <WixVariable Id="WixUIBannerBmp" Value="$(var.Assets)\wizard-58.bmp" />
-    <CustomAction Id="ChooseDefaults" FileRef="RocketViewerExe" ExeCommand="--choose-defaults" Return="asyncNoWait" Execute="immediate" />
+    <CustomAction Id="LaunchViewer" FileRef="RocketViewerExe" ExeCommand="" Return="asyncNoWait" Execute="immediate" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="!(loc.LaunchViewer)" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT" Value="!(loc.DefaultHint)" />
     <UI Id="RocketViewerUI">
       <TextStyle Id="WixUI_Font_Normal" FaceName="Segoe UI" Size="9" />
       <TextStyle Id="WixUI_Font_Bigger" FaceName="Segoe UI" Size="12" />
@@ -27,8 +29,6 @@
         <Control Id="Path" Type="Text" X="16" Y="54" Width="338" Height="30" NoPrefix="yes" Text="[INSTALLFOLDER]" />
         <Control Id="Menu" Type="CheckBox" X="16" Y="86" Width="340" Height="18" Property="MenuSelected" CheckBoxValue="1" Text="!(loc.Menu)" />
         <Control Id="Desktop" Type="CheckBox" X="16" Y="108" Width="340" Height="18" Property="DesktopSelected" CheckBoxValue="1" Text="!(loc.Desktop)" />
-        <Control Id="Defaults" Type="CheckBox" X="16" Y="130" Width="340" Height="24" Property="ShowDefaults" CheckBoxValue="1" HideCondition="Installed" Text="!(loc.Defaults)" />
-        <Control Id="Hint" Type="Text" X="29" Y="157" Width="316" Height="36" HideCondition="Installed" Text="!(loc.Hint)" />
         <Control Id="Space" Type="PushButton" X="16" Y="204" Width="146" Height="18" Text="!(loc.Space)">
           <Publish Event="SpawnDialog" Value="DiskCostDlg" />
         </Control>
@@ -52,7 +52,7 @@
       <!-- Initialize once after MSI has migrated optional feature states. -->
       <Publish Dialog="WelcomeDlg" Control="Next" Property="MenuSelected" Value="1" Order="2" Condition="NOT OptionsSeen AND &amp;StartMenu=3" />
       <Publish Dialog="WelcomeDlg" Control="Next" Property="DesktopSelected" Value="1" Order="3" Condition="NOT OptionsSeen AND &amp;Desktop=3" />
-      <Publish Dialog="WelcomeDlg" Control="Next" Property="ShowDefaults" Value="1" Order="4" Condition="NOT OptionsSeen AND NOT Installed AND NOT WIX_UPGRADE_DETECTED" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Property="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" Order="4" Condition="NOT OptionsSeen AND NOT Installed AND NOT WIX_UPGRADE_DETECTED" />
       <Publish Dialog="WelcomeDlg" Control="Next" Property="OptionsSeen" Value="1" Order="5" />
       <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="OptionsDlg" Order="6" />
       <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg" />
@@ -65,7 +65,7 @@
       <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg" Order="5" />
       <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="OptionsDlg" Order="1" Condition="NOT Installed OR WixUI_InstallMode = &quot;Change&quot;" />
       <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Order="2" Condition="Installed AND WixUI_InstallMode &lt;&gt; &quot;Change&quot;" />
-      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="ChooseDefaults" Order="1" Condition="ShowDefaults AND NOT Installed AND UILevel = 5" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchViewer" Order="1" Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed AND UILevel = 5 AND ACTION = &quot;INSTALL&quot;" />
       <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999" />
     </UI>
     <UIRef Id="WixUI_Common" />

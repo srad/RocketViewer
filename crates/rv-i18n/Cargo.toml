@@ -13,7 +13,6 @@ rv-domain.workspace = true
 fluent-bundle.workspace = true
 unic-langid.workspace = true
 sys-locale.workspace = true
-thiserror.workspace = true
 
 [lints]
 workspace = true

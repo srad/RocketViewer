@@ -1,3 +1,4 @@
+pub mod defaults;
 pub mod natural_sort;
 pub mod navigator;
 pub mod shell;
@@ -192,7 +193,7 @@ mod tests {
     fn image_file_association_helpers_and_mock_shell_work_without_touching_os() {
         use shell::{
             image_mime_types_for_extensions, normalize_association_extensions,
-            render_linux_desktop_entry, DEFAULT_APPS_SCRIPT,
+            render_linux_desktop_entry,
         };
 
         let normalized = normalize_association_extensions(&[
@@ -221,11 +222,6 @@ mod tests {
         );
         assert!(desktop.contains("Exec=\"/opt/Rocket Viewer/rocketviewer\" %f"));
         assert!(desktop.contains("MimeType=image/png;image/jpeg;"));
-
-        let ps = DEFAULT_APPS_SCRIPT;
-        assert!(ps.contains("ms-settings:defaultapps?registeredAppUser=RocketViewer"));
-        assert!(ps.contains("'ms-settings:defaultapps'"));
-        assert!(!ps.contains("HKCU:"));
 
         let mock = MockPlatformShell::new(false);
         mock.register_image_file_associations(&["png", "jpg"])

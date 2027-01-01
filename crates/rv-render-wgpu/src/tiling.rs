@@ -198,10 +198,6 @@ impl VramTileLru {
         self.used_bytes
     }
 
-    pub fn resident_count(&self) -> usize {
-        self.sizes.len()
-    }
-
     pub fn contains(&self, coord: TileCoord) -> bool {
         self.sizes.contains_key(&coord)
     }

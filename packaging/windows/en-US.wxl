@@ -6,7 +6,7 @@
   <String Id="Uninstall" Value="Uninstall RocketViewer" />
   <String Id="Menu" Value="Create a Start menu group with launch and uninstall shortcuts" />
   <String Id="Desktop" Value="Create a desktop shortcut" />
-  <String Id="Defaults" Value="Choose RocketViewer as the default viewer for images and videos" />
-  <String Id="Hint" Value="When you click Finish, Windows Settings will open so you can choose which file types to open with RocketViewer." />
+  <String Id="LaunchViewer" Value="Launch RocketViewer" />
+  <String Id="DefaultHint" Value="Windows may ask which app to use the next time you open a photo or video. Choose RocketViewer, then Always." />
   <String Id="Space" Value="Disk space required" />
 </WixLocalization>

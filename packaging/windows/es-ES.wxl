@@ -6,7 +6,7 @@
   <String Id="Uninstall" Value="Desinstalar RocketViewer" />
   <String Id="Menu" Value="Crear un grupo en Inicio para abrir o desinstalar RocketViewer" />
   <String Id="Desktop" Value="Crear un acceso directo en el escritorio" />
-  <String Id="Defaults" Value="Elegir RocketViewer como visor predeterminado de imágenes y vídeos" />
-  <String Id="Hint" Value="Al pulsar Finalizar se abrirá la configuración de Windows para elegir los tipos de archivo que se abrirán con RocketViewer." />
+  <String Id="LaunchViewer" Value="Iniciar RocketViewer" />
+  <String Id="DefaultHint" Value="Es posible que Windows pregunte qué aplicación usar la próxima vez que abras una foto o un vídeo. Elige RocketViewer y después Siempre." />
   <String Id="Space" Value="Espacio necesario" />
 </WixLocalization>

@@ -311,31 +311,6 @@ impl EditStack {
         !self.ops.is_empty() && self.ops.iter().all(EditOp::is_lossless_jpeg_eligible)
     }
 
-    pub fn net_dihedral_transform(&self) -> Option<(u8, bool)> {
-        if !self.ops.iter().all(EditOp::is_lossless_jpeg_eligible) {
-            return None;
-        }
-        let mut rot: u8 = 0;
-        let mut flip_h = false;
-
-        for op in &self.ops {
-            match op {
-                EditOp::RotateCw => rot = (rot + 1) % 4,
-                EditOp::RotateCcw => rot = (rot + 3) % 4,
-                EditOp::FlipHorizontal => {
-                    flip_h = !flip_h;
-                    rot = (4 - rot) % 4;
-                }
-                EditOp::FlipVertical => {
-                    flip_h = !flip_h;
-                    rot = (6 - rot) % 4;
-                }
-                EditOp::Crop(_) | EditOp::Resize { .. } => return None,
-            }
-        }
-        Some((rot, flip_h))
-    }
-
     /// Composes all edits in this stack into `(crop_rect, rot_cw, flip_h)` such that
     /// `inverse_dihedral_uv(crop_rect.xy + uv * crop_rect.zw, rot_cw, flip_h)` evaluates the
     /// exact inverse coordinate chain from output UV to source UV for any arbitrary order of

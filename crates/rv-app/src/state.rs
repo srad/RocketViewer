@@ -124,10 +124,6 @@ impl AppState {
             None => "RocketViewer".to_string(),
         }
     }
-
-    pub fn is_dark_theme(&self) -> bool {
-        self.config.theme.resolve_is_dark(self.os_is_dark)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

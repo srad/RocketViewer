@@ -14,7 +14,6 @@ image.workspace = true
 fast_image_resize.workspace = true
 kamadak-exif.workspace = true
 rayon.workspace = true
-thiserror.workspace = true
 tracing.workspace = true
 
 tiff = "0.11"

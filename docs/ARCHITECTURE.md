@@ -1,9 +1,32 @@
-# RocketViewer — Technical Architecture Reference (`v0.1.0`)
+# Architecture
 
-## 1. Hexagonal Dependency Graph (Strict Acyclic DAG)
-`rv-domain` has zero UI, OS, GPU, SQLite, or codec dependencies. All concrete subsystems sit behind Port traits (`MediaDecoder`, `ImageEncoder`, `VideoDecoder`, `DirectoryNavigator`, `PlatformShell`, `FavoritesRepository`, `ThumbnailCache`, `Localizer`, `ViewportRenderer`).
+## Crates
 
-## 2. Canonical Edit, Color & Histogram Pipeline
-1. **Decode:** Bytes read with zero lingering OS handles → EXIF parsed & orientation normalized (`1..=8`) → ICC color profile applied (`DisplayP3`/`AdobeRGB`/`LinearRGB` → `sRGB`).
-2. **Non-Destructive Edit Stack:** Forward-ordered `RotateCw`, `RotateCcw`, `FlipHorizontal`, `FlipVertical`, `Crop(NormalizedRect)` (with aspect-ratio presets), and `Resize` (with aspect-lock calculator). Both `rv-render-wgpu` and `rv-codecs::bake_edits` execute identical coordinate math.
-3. **Histogram:** `compute_histogram_rgba` computes exact 256-bin R, G, B, and Rec.709 Luma counts (matching `shaders/histogram_compute.wgsl`).
+Nine workspace crates form an acyclic dependency graph.
+
+| Crate | Role |
+|---|---|
+| `rv-domain` | Entities, edit stack, zoom and navigation rules, and the port traits. Free of UI, OS, GPU, SQLite and codec dependencies |
+| `rv-logging`, `rv-i18n` | Rolling log files and embedded Fluent translations |
+| `rv-codecs` | Decoding, encoding, color normalization, resizing and safe file writes |
+| `rv-store` | SQLite favorites and thumbnail cache, TOML settings |
+| `rv-platform` | Folder navigation, file watching, Windows and Linux integration |
+| `rv-render-wgpu` | Shaders, tile planning and the software reference renderer |
+| `rv-app` | State, reducer and session controller |
+| `rv-ui-rune` | Desktop program, command line, Rune interface and video playback |
+
+Concrete subsystems sit behind nine port traits: `MediaDecoder`, `ImageEncoder`, `VideoDecoder`, `DirectoryNavigator`, `PlatformShell`, `FavoritesRepository`, `ThumbnailCache`, `Localizer` and `ViewportRenderer`.
+
+## Images
+
+1. **Decode:** read the file without keeping it open, apply the EXIF orientation and convert Display P3, Adobe RGB or linear RGB to sRGB.
+2. **Edit:** record rotate, flip, crop and resize steps in order. The shaders, the reference renderer and the export (`bake_edits`) use the same coordinate math.
+3. **Histogram:** count exact 256-bin red, green, blue and Rec. 709 luma values.
+
+## Video
+
+The desktop program plays videos with libmpv 2. A dedicated thread renders RGBA frames in software and keeps only the newest one. Builds without the `rune-ui` feature decode frames with the FFmpeg command line.
+
+## Default apps on Windows
+
+Only Windows can change a default app. `rv-platform::defaults` reads the current default and opens the Windows dialog, and `offer.rs` in `rv-ui-rune` decides when to show the offer. Windows opens the chosen app with the file it was given, so RocketViewer passes a small sample from its data folder and exits at once when it is started with it.

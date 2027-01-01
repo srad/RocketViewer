@@ -6,6 +6,8 @@
 mod cli;
 #[cfg(feature = "rune-ui")]
 mod icons;
+#[cfg(feature = "rune-ui")]
+mod offer;
 mod paths;
 #[cfg(feature = "rune-ui")]
 mod playback;
@@ -29,18 +31,11 @@ use rv_store::TomlConfigStore;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+#[cfg(feature = "rune-ui")]
+const APP_ICON: &[u8] = include_bytes!("../assets/rocketviewer-256.png");
+
 fn main() -> ExitCode {
     let args = CliArgs::parse();
-    #[cfg(windows)]
-    if args.choose_defaults {
-        return match rv_platform::shell::open_default_apps() {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("{error}");
-                ExitCode::FAILURE
-            }
-        };
-    }
 
     if args.self_test {
         return match self_test::run_self_test() {
@@ -62,6 +57,15 @@ fn main() -> ExitCode {
     }
 
     let app_paths = AppPaths::resolve();
+    // Windows starts the chosen app after its default app dialog. A window is already open.
+    #[cfg(feature = "rune-ui")]
+    if args
+        .file
+        .as_deref()
+        .is_some_and(|file| offer::is_sample(file, &app_paths.data_dir))
+    {
+        return ExitCode::SUCCESS;
+    }
     let cfg_store = TomlConfigStore::new(&app_paths.config_file);
     let mut config = cfg_store.load_or_default();
 

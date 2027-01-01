@@ -20,11 +20,6 @@ impl SoftwareReferenceRenderer {
         self.active_plan.as_ref()
     }
 
-    pub fn compute_uniforms(&self, params: &ViewportRenderParams) -> Option<ViewportUniforms> {
-        let img = self.active_image.as_ref()?;
-        Some(ViewportUniforms::from_params(params, img.width, img.height))
-    }
-
     pub fn render_preview(&self, params: &ViewportRenderParams) -> Option<Vec<u8>> {
         let img = self.active_image.as_ref()?;
         if img.width == 0 || img.height == 0 {

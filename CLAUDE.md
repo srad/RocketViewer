@@ -95,6 +95,6 @@ Strict 9-crate Hexagonal (Ports & Adapters) + MVU + Non-Destructive Edit Stack w
 ## Conventions & Patterns
 
 - Keep `rv-domain` free of UI, OS, GPU, SQLite, and codec dependencies.
-- Confine all `rune` / `rune-kit` API usage strictly inside `crates/rv-ui-rune/src/rune_compat.rs` and `crates/rv-ui-rune/src/icons.rs`.
+- Confine all `rune` / `rune-kit` API usage strictly inside `rune_compat.rs`, `icons.rs` and `theme.rs` in `crates/rv-ui-rune/src/`.
 - Workspace enforces `unsafe_code = "warn"`, `missing_debug_implementations = "warn"`, and `clippy::all = "warn"` with `-D warnings` in CI and test scripts.
 - All four `.ftl` locale bundles must maintain exact key and placeholder parity.

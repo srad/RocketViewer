@@ -2872,7 +2872,6 @@ dependencies = [
  "rv-store",
  "same-file",
  "tempfile",
- "thiserror",
  "tracing",
 ]
 
@@ -2889,7 +2888,6 @@ dependencies = [
  "resvg",
  "rv-domain",
  "tempfile",
- "thiserror",
  "tiff",
  "tracing",
 ]
@@ -2909,7 +2907,6 @@ dependencies = [
  "fluent-bundle",
  "rv-domain",
  "sys-locale",
- "thiserror",
  "unic-langid",
 ]
 
@@ -2934,9 +2931,9 @@ dependencies = [
  "rfd",
  "rv-domain",
  "tempfile",
- "thiserror",
  "tracing",
  "trash",
+ "windows",
 ]
 
 [[package]]
@@ -2946,8 +2943,6 @@ dependencies = [
  "bytemuck",
  "rv-codecs",
  "rv-domain",
- "thiserror",
- "tracing",
 ]
 
 [[package]]
@@ -2958,7 +2953,6 @@ dependencies = [
  "rv-domain",
  "serde",
  "tempfile",
- "thiserror",
  "toml",
  "tracing",
 ]

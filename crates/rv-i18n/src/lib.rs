@@ -71,10 +71,6 @@ impl FluentLocalizer {
     pub fn set_pseudo_mode(&mut self, enabled: bool) {
         self.pseudo_mode = enabled;
     }
-
-    pub fn is_pseudo_mode(&self) -> bool {
-        self.pseudo_mode
-    }
 }
 
 fn build_bundle(locale_id: &str, ftl_source: &str) -> DomainResult<FluentBundle<FluentResource>> {

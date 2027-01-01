@@ -4,6 +4,7 @@
 #[cfg(feature = "rune-ui")]
 pub mod native {
     use crate::icons;
+    use crate::offer::{self, Offers};
     use crate::theme::{self, StudioTheme, StudioThemeCache, ThemeRequest};
     use rune::{
         col, el, icon, row, spacer, text, App, AppSpec, ChromeInsets, CloseResponse, Color,
@@ -366,6 +367,7 @@ pub mod native {
         is_panning: bool,
         theme_cache: StudioThemeCache,
         pub is_settings_open: bool,
+        offers: Option<Offers>,
     }
 
     impl std::fmt::Debug for RuneShellState {
@@ -425,6 +427,7 @@ pub mod native {
                 is_panning: false,
                 theme_cache: StudioThemeCache::default(),
                 is_settings_open: false,
+                offers: None,
             };
             state.sync_pixels();
             state
@@ -793,7 +796,31 @@ pub mod native {
         Pixels::from_rgba(24, 24, rgba)
     }
 
+    impl RuneShellState {
+        /// The format on screen, unless the offer has to make room for something else.
+        fn offer_format(&self) -> Option<&'static str> {
+            let st = &self.controller.state;
+            let free = st.mode == AppMode::Viewer
+                && !st.is_fullscreen
+                && !st.confirming_delete
+                && !st.guard.is_prompt_open()
+                && st.last_notice.is_none();
+            st.active_path
+                .as_deref()
+                .filter(|_| free)
+                .and_then(offer::format)
+        }
+    }
+
     fn setup(s: &mut RuneShellState, waker: Waker) {
+        #[cfg(windows)]
+        if s.controller.is_async() && !rv_platform::shell::is_portable() {
+            s.offers = Some(Offers::new(
+                Arc::new(rv_platform::defaults::WindowsDefaults),
+                crate::paths::AppPaths::resolve().data_dir,
+                waker.clone(),
+            ));
+        }
         let _ = s.waker_slot.set(waker);
         if s.controller.is_async() {
             let slot = s.waker_slot.clone();
@@ -819,10 +846,19 @@ pub mod native {
     }
 
     fn poll(s: &mut RuneShellState, now_secs: f64, tx: &mut Tx) -> bool {
-        let mut changed = false;
-
         let previous_media = s.controller.state.active_media.clone();
-        changed |= s.controller.poll_background();
+        let mut changed = s.controller.poll_background();
+        let (visible, loading) = (s.offer_format(), s.controller.state.is_loading);
+        if let Some(o) = &mut s.offers {
+            changed |= o.poll(visible, loading);
+            if o.take_failure() {
+                s.controller.state.last_notice = Some(rv_app::StatusNotice {
+                    is_error: true,
+                    message_key: "err-os-action-failed".into(),
+                    detail: Some("ms-settings:defaultapps".into()),
+                });
+            }
+        }
         if s.controller.state.active_media.as_ref().is_some_and(|m| {
             previous_media
                 .as_ref()
@@ -1105,6 +1141,12 @@ pub mod native {
         spec.poll = Some(poll);
         spec.on_key = Some(handle_key);
         spec.with_state(state)
+            .on_window_event(|s, event, _| {
+                if let (Some(o), rune::WindowEvent::Focused(true)) = (&mut s.offers, event) {
+                    o.refocused();
+                }
+                false
+            })
             .args(std::iter::empty::<String>())
             .titlebar(Titlebar::new(40.0).own_frame(true))
             .color_scheme(initial_scheme)
@@ -1126,9 +1168,7 @@ pub mod native {
         #[cfg(target_os = "linux")]
         {
             rune::set_app_id("rocketviewer");
-            if let Err(error) =
-                rune::set_app_icon(include_bytes!("../assets/rocketviewer-256.png").to_vec())
-            {
+            if let Err(error) = rune::set_app_icon(crate::APP_ICON.to_vec()) {
                 tracing::warn!(%error, "Could not set window icon");
             }
         }
@@ -1311,6 +1351,12 @@ pub mod native {
 
         if let Some(notice) = &ctrl.state.last_notice {
             root = root.child(build_notice_banner(&t, loc, notice));
+        }
+        if let Some(format) = state
+            .offer_format()
+            .filter(|f| state.offers.as_ref().is_some_and(|o| o.offers(f)))
+        {
+            root = root.child(build_default_offer(state, &t, format));
         }
 
         if ctrl.state.guard.is_prompt_open() {
@@ -2036,6 +2082,56 @@ pub mod native {
             .child(control)
     }
 
+    fn build_default_offer(state: &RuneShellState, t: &StudioTheme, format: &'static str) -> El {
+        let k = &t.kit;
+        let loc = state.controller.localizer();
+        let message = loc.translate("offer-default", &[("format", format!(".{format}"))]);
+        row()
+            .key("rv-default-offer")
+            .w_full()
+            .px(14.0)
+            .py(7.0)
+            .gap(10.0)
+            .items_center()
+            .fill(t.raised)
+            .border_sides([0.0, 0.0, 1.0, 0.0], k.c.info.border)
+            .child(icon(&icons::BRAND_MARK, 20.0).color(k.c.info.icon))
+            .child(
+                text(message)
+                    .font(k.ty.ui)
+                    .color(k.c.text_base)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate(),
+            )
+            .child(
+                Button::new(loc.translate("offer-decline", &[]))
+                    .control_size(ControlSize::Small)
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(|s: &mut RuneShellState| {
+                        if let Some(o) = &mut s.offers {
+                            o.decline();
+                        }
+                    })
+                    .build(k)
+                    .key("offer-decline")
+                    .keyboard_focus_only(),
+            )
+            .child(
+                Button::new(loc.translate("offer-accept", &[]))
+                    .control_size(ControlSize::Small)
+                    .variant(ButtonVariant::Submit)
+                    .on_press(move |s: &mut RuneShellState| {
+                        if let Some(o) = &mut s.offers {
+                            o.accept(format);
+                        }
+                    })
+                    .build(k)
+                    .key("offer-accept")
+                    .keyboard_focus_only(),
+            )
+    }
+
     fn build_settings_dialog(state: &RuneShellState, t: &StudioTheme, overlays: &mut Vec<El>) {
         const JPEG_QUALITY_PRESETS: [u8; 4] = [80, 90, 92, 96];
         const LOCALE_LABELS: [&str; 4] = ["English", "Deutsch", "Français", "Español"];
@@ -2147,7 +2243,11 @@ pub mod native {
         .control_size(ControlSize::Regular)
         .variant(ButtonVariant::Submit)
         .on_press(|s: &mut RuneShellState, tx: &mut Tx| {
-            s.dispatch_cmd(AppCommand::RegisterImageAssociations, tx);
+            if let Some(o) = &mut s.offers {
+                o.open_settings();
+            } else {
+                s.dispatch_cmd(AppCommand::RegisterImageAssociations, tx);
+            }
         })
         .build(k)
         .key("btn-settings-associations")
@@ -2197,11 +2297,7 @@ pub mod native {
                 &icons::CHECK_CIRCLE
             };
             let detail = notice.detail.clone().unwrap_or_default();
-            let message = if cfg!(windows) && !notice.is_error {
-                loc.translate("notice-default-apps", &[])
-            } else {
-                loc.translate(&notice.message_key, &[("detail", detail)])
-            };
+            let message = loc.translate(&notice.message_key, &[("detail", detail)]);
             associations_card_body = associations_card_body.child(
                 row()
                     .key("settings-associations-status")
@@ -4156,6 +4252,112 @@ pub mod native {
                 "{:?}",
                 rt.state.visible
             );
+        }
+
+        #[test]
+        fn default_offer_fits_minimum_window_and_yields_to_other_bars() {
+            use crate::offer::tests::{settle, Mock};
+            for locale in ["en-US", "fr-FR", "de-DE", "es-ES"] {
+                let dir = tempdir().unwrap();
+                let codecs = Arc::new(CodecRegistry::with_defaults());
+                let photo = dir.path().join("offer.png");
+                write_png(&codecs, &photo, 64, 48, [120, 180, 240, 255]);
+                let repo = Arc::new(SqliteFavoritesRepo::open_in_memory().unwrap());
+                let (renderer, frame) = RunePixelsRenderer::new();
+                let ctrl = SessionController::new(
+                    AppConfig::default(),
+                    codecs.clone(),
+                    Box::new(FsDirectoryNavigator::new()),
+                    repo.clone(),
+                    Arc::new(MockPlatformShell::new(false)),
+                    Box::new(FluentLocalizer::new(Some(locale)).unwrap()),
+                    Box::new(renderer),
+                    None,
+                );
+                let mut rt = build_app(ctrl, frame, codecs, repo)
+                    .headless_runtime((1020., 620.), Env::new(locale != "de-DE", 1.0));
+                let api = Arc::new(Mock::default());
+                rt.state.offers = Some(Offers::new(
+                    api.clone(),
+                    dir.path().join("data"),
+                    Arc::new(|| {}),
+                ));
+                // Drop the file into an empty window that is already on screen.
+                assert_eq!(rt.state.offer_format(), None);
+                rt.frame(0.);
+                assert!(rt.presented("rv-default-offer").is_none());
+                rt.state
+                    .controller
+                    .dispatch(AppCommand::HandleDroppedFiles(vec![photo.clone()]));
+                assert_eq!(rt.state.offer_format(), Some("png"));
+                settle(rt.state.offers.as_mut().unwrap(), Some("png"));
+                rt.invalidate();
+                rt.frame(0.);
+                rt.frame(0.5);
+                for key in ["rv-default-offer", "offer-decline", "offer-accept"] {
+                    let r = rt
+                        .presented(key)
+                        .unwrap_or_else(|| panic!("{locale} {key}"))
+                        .0;
+                    assert!(
+                        r[0] >= 0. && r[1] >= 0. && r[0] + r[2] <= 1021. && r[1] + r[3] <= 621.,
+                        "{locale} {key} {r:?}"
+                    );
+                    assert!(r[2] > 40. && r[3] > 20., "{locale} {key} {r:?}");
+                }
+
+                // Nothing else may compete with the offer, and it never covers the Library.
+                let state = &mut rt.state.controller.state;
+                state.confirming_delete = true;
+                assert_eq!(rt.state.offer_format(), None);
+                let state = &mut rt.state.controller.state;
+                state.confirming_delete = false;
+                state.is_fullscreen = true;
+                assert_eq!(rt.state.offer_format(), None);
+                let state = &mut rt.state.controller.state;
+                state.is_fullscreen = false;
+                state.mode = AppMode::Library;
+                assert_eq!(rt.state.offer_format(), None);
+                let state = &mut rt.state.controller.state;
+                state.mode = AppMode::Viewer;
+                state.last_notice = Some(rv_app::StatusNotice {
+                    is_error: false,
+                    message_key: "notice-associations-registered".into(),
+                    detail: None,
+                });
+                rt.invalidate();
+                rt.frame(1.);
+                rt.frame(1.5);
+                assert!(rt.presented("rv-notice").is_some());
+                assert!(rt.presented("rv-default-offer").is_none());
+                let state = &mut rt.state.controller.state;
+                state.last_notice = None;
+                let path = state.active_path.take();
+                assert_eq!(rt.state.offer_format(), None);
+                rt.state.controller.state.active_path = path;
+                rt.invalidate();
+                rt.frame(2.);
+                rt.frame(2.5);
+
+                // The offer stays after opening the dialog because the default is unchanged.
+                api.take();
+                rt.click("offer-accept");
+                settle(rt.state.offers.as_mut().unwrap(), Some("png"));
+                rt.frame(3.);
+                assert!(api.take().contains(&"choose RocketViewer.png".to_string()));
+                assert!(rt.presented("rv-default-offer").is_some());
+                rt.click("offer-decline");
+                rt.frame(3.5);
+                rt.frame(4.);
+                assert!(rt.presented("rv-default-offer").is_none());
+
+                rt.click("btn-settings");
+                rt.frame(4.5);
+                rt.frame(5.);
+                rt.click("btn-settings-associations");
+                settle(rt.state.offers.as_mut().unwrap(), None);
+                assert!(api.take().contains(&"settings".to_string()));
+            }
         }
 
         #[test]

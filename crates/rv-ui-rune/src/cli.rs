@@ -27,9 +27,6 @@ pub struct CliArgs {
     pub info: bool,
     #[arg(long)]
     pub self_test: bool,
-    #[cfg(windows)]
-    #[arg(long, hide = true)]
-    pub choose_defaults: bool,
     #[arg(long)]
     pub log_level: Option<String>,
     #[arg(long)]

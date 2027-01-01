@@ -37,6 +37,47 @@ function Test-WindowsAssets {
         [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
         if ($properties.ProductVersion -ne $Version -or $properties.ProductName -ne 'RocketViewer') {throw 'MSI identity mismatch'}
         if ($properties.ARPPRODUCTICON -ne 'RocketViewer.ico') {throw 'Missing Installed Apps icon'}
+        if ($properties.WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT -ne 'Launch RocketViewer' -or
+            $properties.ContainsKey('WIXUI_EXITDIALOGOPTIONALCHECKBOX')) {
+            throw 'Unexpected launch label or unconditional MSI launch default'
+        }
+        if ($properties.WIXUI_EXITDIALOGOPTIONALTEXT -notlike '*RocketViewer, then Always.') {
+            throw 'Missing default app hint on the finish page'
+        }
+        $view = $db.OpenView('SELECT Action, Type, Source, Target FROM CustomAction')
+        $view.Execute()
+        $hasLaunch = $false
+        while ($record = $view.Fetch()) {
+            if ($record.StringData(1) -eq 'LaunchViewer') {
+                $hasLaunch = $record.IntegerData(2) -eq 210 -and
+                    $record.StringData(3) -eq 'RocketViewerExe' -and !$record.StringData(4)
+            }
+        }
+        $view.Close()
+        [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
+        if (!$hasLaunch) {throw 'Expected asynchronous launch of the installed viewer without arguments'}
+        $view = $db.OpenView('SELECT Dialog_, Control_, Event, Argument, Condition FROM ControlEvent')
+        $view.Execute()
+        $offer = $finish = $false
+        while ($record = $view.Fetch()) {
+            $event = ($record.StringData(1),$record.StringData(2),$record.StringData(3),$record.StringData(4)) -join '|'
+            if ($event -eq 'WelcomeDlg|Next|[WIXUI_EXITDIALOGOPTIONALCHECKBOX]|1') {
+                $offer = $record.StringData(5) -match 'NOT Installed AND NOT WIX_UPGRADE_DETECTED'
+            }
+            if ($event -eq 'ExitDialog|Finish|DoAction|LaunchViewer') {
+                $finish = $record.StringData(5) -match 'WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed AND UILevel = 5'
+            }
+        }
+        $view.Close()
+        [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
+        if (!$offer -or !$finish) {throw 'Unexpected MSI launch conditions'}
+        $view = $db.OpenView("SELECT Value FROM Registry WHERE Name='InstallDir' AND Component_='MainExecutable'")
+        $view.Execute()
+        if ($view.Fetch().StringData(1) -ne '[INSTALLFOLDER]') {
+            throw 'Missing install location that enables default app offers'
+        }
+        $view.Close()
+        [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
         $view = $db.OpenView('SELECT Shortcut, Directory_, Target, Arguments FROM Shortcut')
         $view.Execute()
         $links = @{}
@@ -59,6 +100,16 @@ function Test-WindowsAssets {
                 if ($view.Fetch().StringData(1) -ne "$lang") {throw "Wrong MSI translation for $lang"}
                 $view.Close()
                 [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
+                foreach ($name in 'WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT','WIXUI_EXITDIALOGOPTIONALTEXT') {
+                    $view = $localized.OpenView("SELECT Value FROM Property WHERE Property='$name'")
+                    $view.Execute()
+                    $label = $view.Fetch().StringData(1)
+                    if ($label -notlike '*RocketViewer*' -or $label -eq $properties[$name]) {
+                        throw "Missing $name translation for $lang"
+                    }
+                    $view.Close()
+                    [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
+                }
             } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($localized) }
         }
         $view = $db.OpenView('SELECT File, FileSize FROM File')

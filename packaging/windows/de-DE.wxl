@@ -6,7 +6,7 @@
   <String Id="Uninstall" Value="RocketViewer deinstallieren" />
   <String Id="Menu" Value="Startmenügruppe zum Starten und Deinstallieren erstellen" />
   <String Id="Desktop" Value="Desktopverknüpfung erstellen" />
-  <String Id="Defaults" Value="RocketViewer als Standard-App für Bilder und Videos auswählen" />
-  <String Id="Hint" Value="Nach dem Klick auf „Fertig stellen“ öffnen sich die Windows-Einstellungen. Wählen Sie dort die gewünschten Dateitypen aus." />
+  <String Id="LaunchViewer" Value="RocketViewer starten" />
+  <String Id="DefaultHint" Value="Beim nächsten Öffnen eines Fotos oder Videos fragt Windows möglicherweise nach der gewünschten App. Wählen Sie RocketViewer und dann „Immer“." />
   <String Id="Space" Value="Speicherplatzbedarf" />
 </WixLocalization>
