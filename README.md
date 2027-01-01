@@ -13,29 +13,44 @@
 
 </div>
 
+[![RocketViewer showing Alpine Dusk with editing tools on the left and the Media Inspector histogram and file details on the right](docs/screenshots/studio-viewer.png)](docs/screenshots/studio-viewer.png)
+
+[Open the Alpine Dusk demo image](docs/demo/alpine-dusk.jpg)
+
 ---
 
 ## Overview
 
 **RocketViewer** is a fast, offline-first media viewer and non-destructive editor built in Rust on a strict **Hexagonal (Ports & Adapters) + MVU + Non-Destructive Edit Stack** architecture. All roadmap milestones (Milestones 0–5) are implemented behind replaceable Rust traits across 9 focused crates.
 
+Switch between Viewer and Library from the top toolbar. In Viewer, use the larger custom icons on the left to rotate, flip, crop or resize an image. Open the Media Inspector to check the histogram and file details. Selected controls use the system accent color, adjusted for contrast when needed.
+
 ## Quick Start
+
+From the repository root, open the included demo image or substitute your own file path.
 
 ```powershell
 # Windows 11 (PowerShell)
-./scripts/test-all.ps1
-cargo run -p rv-ui-rune --features rune-ui -- "C:\Path\To\Photo.jpg"
+cargo run -p rv-ui-rune --features rune-ui -- docs/demo/alpine-dusk.jpg
 ```
 
 ```bash
 # Linux
-./scripts/test-all.sh
-cargo run -p rv-ui-rune --features rune-ui -- /path/to/photo.jpg
+cargo run -p rv-ui-rune --features rune-ui -- docs/demo/alpine-dusk.jpg
 ```
+
+To run the verification suite, use `./scripts/test-all.ps1` on Windows or `./scripts/test-all.sh` on Linux.
+
+## Opening images by default
+
+From the copy of RocketViewer you plan to keep using, open **Settings → File Associations** and choose **Supported Image Files**.
+
+- **Windows 11** registers RocketViewer for the current user and opens Default Apps. Confirm your preferred file types there.
+- **Linux** uses `xdg-mime` to set RocketViewer as the default application for the corresponding image MIME types for your user account.
 
 ## Architecture
 
-Nine focused workspace crates enforce an acyclic dependency graph (`rv-domain` → `rv-logging`, `rv-i18n`, `rv-codecs`, `rv-store`, `rv-platform`, `rv-render-wgpu` → `rv-app` → `rv-ui-rune`). Non-destructive edits (`EditStack`) compose identically across WGSL shaders, `SoftwareReferenceRenderer`, and CPU export (`bake_edits`), while all pinned `rune` UI calls stay isolated inside `rv-ui-rune/src/rune_compat.rs`. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for details.
+Nine focused workspace crates enforce an acyclic dependency graph (`rv-domain` → `rv-logging`, `rv-i18n`, `rv-codecs`, `rv-store`, `rv-platform`, `rv-render-wgpu` → `rv-app` → `rv-ui-rune`). Non-destructive edits (`EditStack`) compose identically across WGSL shaders, `SoftwareReferenceRenderer`, and CPU export (`bake_edits`). The `rv-ui-rune` crate contains the Rune integration, theme and custom icons. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for details.
 
 ## Platforms
 

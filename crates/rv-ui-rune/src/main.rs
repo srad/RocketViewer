@@ -4,6 +4,8 @@ mod icons;
 mod paths;
 mod rune_compat;
 mod self_test;
+#[cfg(feature = "rune-ui")]
+mod theme;
 
 use clap::Parser;
 use cli::CliArgs;

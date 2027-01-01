@@ -151,6 +151,10 @@ pub enum AppCommand {
     OpenWith,
     RevealInFileManager,
     OpenLogFolder,
+    RegisterImageAssociations,
+    ImageAssociationsRegistered {
+        count: usize,
+    },
     RequestDeleteCurrent,
     DeleteCompleted {
         next_path: Option<PathBuf>,
@@ -265,6 +269,7 @@ pub enum AppEffect {
     OpenWith(PathBuf),
     RevealInFileManager(PathBuf),
     OpenLogFolder,
+    RegisterImageAssociations,
     TrashCurrentFile(PathBuf),
     RenameFile {
         from: PathBuf,

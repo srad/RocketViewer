@@ -4,13 +4,15 @@
 #[cfg(feature = "rune-ui")]
 pub mod native {
     use crate::icons;
+    use crate::theme::{self, StudioTheme, StudioThemeCache, ThemeRequest};
     use rune::{
-        col, el, icon, row, spacer, text, App, AppSpec, CloseResponse, Color, Cx, Drag, El, Icon,
-        ImageFilter, Key, KeyEvent, Phase, Pixels, ScrollSpec, Shadow, Tx, Waker, WheelEvent,
+        col, el, icon, row, spacer, text, App, AppSpec, ChromeInsets, CloseResponse, Color,
+        ColorScheme, Cursor, Cx, Drag, El, Icon, ImageFilter, Key, KeyEvent, Phase, Pixels,
+        ScrollSpec, Shadow, TextStyle, Titlebar, Tx, Waker, WheelEvent,
     };
     use rune_kit::{
         root as kit_root, Button, ButtonVariant, ControlSize, Dialog, IconButton,
-        IconButtonVariant, Kit, SegmentedControl, Switch,
+        IconButtonVariant, Kit, ScrollBar, SegmentedControl, Switch,
     };
     use rv_app::{AppCommand, LibraryEntry, LibraryState, SessionController};
     use rv_codecs::{bake_edits, CodecRegistry};
@@ -234,9 +236,12 @@ pub mod native {
         last_library_folder: Option<PathBuf>,
         last_title: String,
         last_fullscreen: bool,
+        last_theme_mode: ThemeMode,
         last_poll_secs: Option<f64>,
         drag_last_delta: [f32; 2],
         drag_start_pan: (f32, f32),
+        is_panning: bool,
+        theme_cache: StudioThemeCache,
         pub is_settings_open: bool,
     }
 
@@ -263,6 +268,7 @@ pub mod native {
             let thumb_worker = ThumbnailWorker::spawn(codecs, thumb_cache, Arc::clone(&waker_slot));
             let last_title = controller.state.window_title();
             let last_fullscreen = controller.state.is_fullscreen;
+            let last_theme_mode = controller.state.config.theme;
             let mut state = Self {
                 controller,
                 shared_frame,
@@ -280,9 +286,12 @@ pub mod native {
                 last_library_folder: None,
                 last_title,
                 last_fullscreen,
+                last_theme_mode,
                 last_poll_secs: None,
                 drag_last_delta: [0.0, 0.0],
                 drag_start_pan: (0.0, 0.0),
+                is_panning: false,
+                theme_cache: StudioThemeCache::default(),
                 is_settings_open: false,
             };
             state.sync_pixels();
@@ -392,6 +401,11 @@ pub mod native {
             if next_fs != self.last_fullscreen {
                 self.last_fullscreen = next_fs;
                 tx.set_full_screen(next_fs);
+            }
+            let next_theme = self.controller.state.config.theme;
+            if next_theme != self.last_theme_mode {
+                self.last_theme_mode = next_theme;
+                tx.set_color_scheme(theme_mode_to_color_scheme(next_theme));
             }
             if self.controller.state.should_exit {
                 tx.close_window();
@@ -726,6 +740,14 @@ pub mod native {
         }
     }
 
+    fn theme_mode_to_color_scheme(mode: ThemeMode) -> ColorScheme {
+        match mode {
+            ThemeMode::System => ColorScheme::System,
+            ThemeMode::Light => ColorScheme::Light,
+            ThemeMode::Dark => ColorScheme::Dark,
+        }
+    }
+
     pub fn build_app(
         controller: SessionController,
         shared_frame: SharedFrameHandle,
@@ -733,14 +755,17 @@ pub mod native {
         thumb_cache: Arc<dyn ThumbnailCache>,
     ) -> App<RuneShellState> {
         let initial_title = controller.state.window_title();
+        let initial_scheme = theme_mode_to_color_scheme(controller.state.config.theme);
         let state = RuneShellState::new(controller, shared_frame, codecs, thumb_cache);
         let mut spec = AppSpec::without_init(initial_title, (1360.0, 840.0), view);
-        spec.min_size = Some((760.0, 500.0));
+        spec.min_size = Some((1020.0, 620.0));
         spec.setup = Some(setup);
         spec.poll = Some(poll);
         spec.on_key = Some(handle_key);
         spec.with_state(state)
             .args(std::iter::empty::<String>())
+            .titlebar(Titlebar::new(40.0).own_frame(true))
+            .color_scheme(initial_scheme)
             .on_close_request(handle_close_request)
     }
 
@@ -760,59 +785,75 @@ pub mod native {
         element
     }
 
-    fn toolbar_divider(k: &Kit) -> El {
-        el().w(1.0).h(18.0).mx(4.0).fill(k.c.border_muted)
+    fn toolbar_divider(t: &StudioTheme) -> El {
+        el().w(1.0).h(20.0).mx(4.0).fill(t.border)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn tool_icon_btn(
-        k: &Kit,
+    fn rail_divider(t: &StudioTheme) -> El {
+        el().w(24.0).h(1.0).my(4.0).fill(t.border)
+    }
+
+    struct ToolIconSpec {
         key: &'static str,
         glyph: &'static Icon,
         tooltip: String,
         shortcut: Option<&'static str>,
+        size: ControlSize,
         variant: IconButtonVariant,
-        pressed: bool,
+        active: bool,
         disabled: bool,
         cmd: AppCommand,
-    ) -> El {
-        let mut btn = IconButton::new(glyph)
-            .control_size(ControlSize::Regular)
-            .variant(variant)
-            .help(tooltip)
-            .disabled(disabled)
-            .on_press(move |s: &mut RuneShellState, tx: &mut Tx| {
-                s.dispatch_cmd(cmd.clone(), tx);
-            });
-        if pressed {
-            btn = btn.pressed(true);
-        }
-        if let Some(sc) = shortcut {
-            btn = btn.shortcut(sc);
-        }
-        btn.build(k).key(key).keyboard_focus_only()
     }
 
-    fn pill_btn(
-        k: &Kit,
-        key: &'static str,
-        label: String,
-        variant: ButtonVariant,
-        pressed: bool,
-        disabled: bool,
-        cmd: AppCommand,
-    ) -> El {
-        let mut btn = Button::new(label)
-            .control_size(ControlSize::Small)
-            .variant(variant)
-            .disabled(disabled)
+    fn tool_icon_btn(k: &Kit, spec: ToolIconSpec) -> El {
+        let cmd = spec.cmd;
+        let mut btn = IconButton::new(spec.glyph)
+            .control_size(spec.size)
+            .variant(spec.variant)
+            .help(spec.tooltip)
+            .disabled(spec.disabled)
             .on_press(move |s: &mut RuneShellState, tx: &mut Tx| {
                 s.dispatch_cmd(cmd.clone(), tx);
             });
-        if pressed {
+        if spec.active {
             btn = btn.pressed(true);
         }
-        btn.build(k).key(key).keyboard_focus_only()
+        if let Some(sc) = spec.shortcut {
+            btn = btn.shortcut(sc);
+        }
+        btn.build(k).key(spec.key).keyboard_focus_only()
+    }
+
+    struct PillButtonSpec {
+        key: &'static str,
+        label: String,
+        size: ControlSize,
+        variant: ButtonVariant,
+        active: bool,
+        disabled: bool,
+        cmd: AppCommand,
+    }
+
+    fn pill_btn(t: &StudioTheme, spec: PillButtonSpec) -> El {
+        let cmd = spec.cmd;
+        let mut btn = Button::new(spec.label)
+            .control_size(spec.size)
+            .variant(spec.variant)
+            .disabled(spec.disabled)
+            .on_press(move |s: &mut RuneShellState, tx: &mut Tx| {
+                s.dispatch_cmd(cmd.clone(), tx);
+            });
+        if spec.active {
+            btn = btn.pressed(true);
+            if matches!(
+                spec.variant,
+                ButtonVariant::Ghost | ButtonVariant::GhostMuted | ButtonVariant::Neutral
+            ) {
+                let skin = t.active_pill_skin();
+                btn = btn.skin_with(move |_| skin);
+            }
+        }
+        btn.build(&t.kit).key(spec.key).keyboard_focus_only()
     }
 
     fn format_timecode(ms: u64) -> String {
@@ -861,12 +902,28 @@ pub mod native {
 
     fn view(state: &RuneShellState, cx: &mut Cx<RuneShellState>) -> El {
         cx.keyboard_focus_only();
+        cx.press_cursor(Cursor::Pointer);
 
         let ctrl = &state.controller;
         let is_dark = ctrl.state.config.theme.resolve_is_dark(cx.system_dark());
-        let k = Kit::neutral(is_dark);
+        let t = state.theme_cache.get(ThemeRequest {
+            is_dark,
+            raw_accent: cx.accent(),
+            increased_contrast: cx.system_increased_contrast(),
+            text_scale: cx.system_text_scale(),
+        });
+        let k = &t.kit;
+        cx.caption_color(k.c.text_base);
+        cx.help_look(t.help_look());
+
         let loc = ctrl.localizer();
         let show_chrome = !ctrl.state.is_fullscreen || ctrl.state.chrome_visible;
+        let inset = cx.chrome_insets();
+        let titlebar_h = (40.0 * k.text_scale()).round();
+        if !ctrl.state.is_fullscreen {
+            cx.titlebar_height(titlebar_h);
+        }
+
         let dpi_scale = cx.env().scale.max(0.25);
         let vp_size = cx.layout_size("rv-viewport").unwrap_or([1200.0, 720.0]);
 
@@ -874,89 +931,197 @@ pub mod native {
             .key("rv-root")
             .w_full()
             .h_full()
-            .fill(k.c.bg_deep)
+            .fill(t.panel)
             .on_drop_files(|s: &mut RuneShellState, paths: &[PathBuf], tx: &mut Tx| {
                 s.dispatch_cmd(AppCommand::HandleDroppedFiles(paths.to_vec()), tx);
             });
 
+        if show_chrome && !ctrl.state.is_fullscreen {
+            root = root.child(build_titlebar(state, &t, inset, titlebar_h));
+        }
+
         if show_chrome {
-            root = root.child(build_top_toolbar(state, &k, vp_size, dpi_scale));
+            if ctrl.state.is_fullscreen && inset.top > 0.0 {
+                root = root.child(
+                    el().key("rv-fs-top-inset")
+                        .w_full()
+                        .h(inset.top)
+                        .fill(t.raised),
+                );
+            }
+            root = root.child(build_top_toolbar(state, &t, vp_size, dpi_scale));
         }
 
         if let Some(notice) = &ctrl.state.last_notice {
-            root = root.child(build_notice_banner(&k, loc, notice));
+            root = root.child(build_notice_banner(&t, loc, notice));
         }
 
         if ctrl.state.guard.is_prompt_open() {
-            root = root.child(build_unsaved_guard_bar(state, &k));
-        }
-
-        if ctrl.state.is_crop_mode {
-            root = root.child(build_crop_bar(state, &k));
-        }
-
-        if ctrl.state.is_resize_dialog_open {
-            root = root.child(build_resize_bar(state, &k));
+            root = root.child(build_unsaved_guard_bar(state, &t));
         }
 
         let body = match ctrl.state.mode {
-            AppMode::Viewer => build_viewer_body(state, &k, vp_size, dpi_scale),
-            AppMode::Library => build_library_body(state, &k),
+            AppMode::Viewer => build_viewer_body(state, &t, show_chrome, vp_size, dpi_scale),
+            AppMode::Library => build_library_body(state, &t),
         };
         root = root.child(body);
 
-        if ctrl.state.mode == AppMode::Viewer && ctrl.state.video_transport.is_some() {
-            root = root.child(build_video_transport_bar(state, &k));
-        }
-
         if show_chrome {
-            root = root.child(build_status_bar(state, &k));
+            root = root.child(build_status_bar(state, &t));
         }
 
         let mut overlays = Vec::new();
-        build_settings_dialog(state, &k, &mut overlays);
+        build_settings_dialog(state, &t, &mut overlays);
         kit_root(root, overlays)
     }
 
-    fn build_top_toolbar(state: &RuneShellState, k: &Kit, vp_size: [f32; 2], dpi_scale: f32) -> El {
+    fn build_titlebar(
+        state: &RuneShellState,
+        t: &StudioTheme,
+        inset: ChromeInsets,
+        titlebar_h: f32,
+    ) -> El {
         let ctrl = &state.controller;
         let loc = ctrl.localizer();
+        let k = &t.kit;
+        let scale = k.text_scale();
+
+        let (subtitle, subtitle_tooltip, is_tracked_label) = match ctrl.state.mode {
+            AppMode::Library => (
+                loc.translate("mode-library", &[]).to_uppercase(),
+                ctrl.state
+                    .library
+                    .current_folder
+                    .as_ref()
+                    .map(|p| p.display().to_string()),
+                true,
+            ),
+            AppMode::Viewer => match &ctrl.state.active_path {
+                Some(path) => {
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.display().to_string());
+                    (name, Some(path.display().to_string()), false)
+                }
+                None => (
+                    loc.translate("titlebar-studio", &[]).to_uppercase(),
+                    None,
+                    true,
+                ),
+            },
+        };
+
+        let mut subtitle_el = if is_tracked_label {
+            text(subtitle)
+                .font(t.section_heading_style())
+                .color(k.c.text_muted)
+                .min_w(0.0)
+                .shrink()
+                .truncate()
+        } else {
+            text(subtitle)
+                .font(k.ty.small_medium)
+                .color(k.c.text_muted)
+                .min_w(0.0)
+                .shrink()
+                .truncate()
+        };
+        if let Some(tip) = subtitle_tooltip {
+            subtitle_el = subtitle_el.help(tip);
+        }
+
+        let mut bar = row()
+            .key("rv-titlebar")
+            .w_full()
+            .h(titlebar_h)
+            .pl(14.0 + inset.leading)
+            .pr(12.0 + inset.trailing)
+            .gap(10.0)
+            .items_center()
+            .window_drag()
+            .fill(t.panel)
+            .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_muted)
+            .child(icon(&icons::BRAND_MARK, (22.0 * scale).round()).color(t.accent_text))
+            .child(
+                text(loc.translate("app-name", &[]))
+                    .font(TextStyle::new(14.5 * scale, 600.0))
+                    .color(k.c.text_base),
+            )
+            .child(text("/").font(k.ty.small).color(k.c.text_faint))
+            .child(subtitle_el);
+
+        if ctrl.state.edit_stack.is_dirty() {
+            bar = bar.child(
+                row()
+                    .key("rv-unsaved-badge")
+                    .px(8.0)
+                    .py(2.0)
+                    .gap(5.0)
+                    .items_center()
+                    .radius(999.0)
+                    .fill(t.accent.alpha(if t.is_dark { 0.18 } else { 0.14 }))
+                    .border(1.0, t.accent.alpha(0.40))
+                    .child(el().size(6.0, 6.0).radius(3.0).fill(t.accent_text))
+                    .child(
+                        text(loc.translate("titlebar-unsaved", &[]))
+                            .font(k.ty.small_medium)
+                            .color(t.accent_text),
+                    ),
+            );
+        }
+
+        bar.child(spacer())
+    }
+
+    fn build_top_toolbar(
+        state: &RuneShellState,
+        t: &StudioTheme,
+        vp_size: [f32; 2],
+        dpi_scale: f32,
+    ) -> El {
+        let ctrl = &state.controller;
+        let loc = ctrl.localizer();
+        let k = &t.kit;
         let has_media = ctrl.state.active_media.is_some();
-        let is_editable = matches!(
-            ctrl.state.active_media.as_deref(),
-            Some(MediaContent::Still(_) | MediaContent::Animated { .. })
-        );
-        let is_dirty = ctrl.state.edit_stack.is_dirty();
+
+        let make_mode_btn =
+            |key: &'static str, label: String, glyph: &'static Icon, mode: AppMode| {
+                let active = ctrl.state.mode == mode;
+                let mut btn = Button::new(label)
+                    .icon(glyph)
+                    .control_size(ControlSize::Regular)
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(move |s: &mut RuneShellState, tx: &mut Tx| {
+                        s.dispatch_cmd(AppCommand::SwitchMode(mode), tx);
+                    });
+                if active {
+                    let skin = t.active_pill_skin();
+                    btn = btn.pressed(true).skin_with(move |_| skin);
+                }
+                btn.build(k).key(key).keyboard_focus_only()
+            };
 
         let mode_pill = row()
-            .p_container(k)
+            .key("rv-mode-pill")
+            .padding(3.0)
             .gap(2.0)
-            .child(
-                Button::new(loc.translate("mode-viewer", &[]))
-                    .icon(&icons::IMAGE)
-                    .control_size(ControlSize::Small)
-                    .variant(ButtonVariant::Ghost)
-                    .pressed(ctrl.state.mode == AppMode::Viewer)
-                    .on_press(|s: &mut RuneShellState, tx: &mut Tx| {
-                        s.dispatch_cmd(AppCommand::SwitchMode(AppMode::Viewer), tx);
-                    })
-                    .build(k)
-                    .key("btn-mode-viewer")
-                    .keyboard_focus_only(),
-            )
-            .child(
-                Button::new(loc.translate("mode-library", &[]))
-                    .icon(&icons::GRID)
-                    .control_size(ControlSize::Small)
-                    .variant(ButtonVariant::Ghost)
-                    .pressed(ctrl.state.mode == AppMode::Library)
-                    .on_press(|s: &mut RuneShellState, tx: &mut Tx| {
-                        s.dispatch_cmd(AppCommand::SwitchMode(AppMode::Library), tx);
-                    })
-                    .build(k)
-                    .key("btn-mode-library")
-                    .keyboard_focus_only(),
-            );
+            .items_center()
+            .radius(10.0)
+            .fill(t.canvas)
+            .border(1.0, t.border)
+            .child(make_mode_btn(
+                "btn-mode-viewer",
+                loc.translate("mode-viewer", &[]),
+                &icons::IMAGE,
+                AppMode::Viewer,
+            ))
+            .child(make_mode_btn(
+                "btn-mode-library",
+                loc.translate("mode-library", &[]),
+                &icons::GRID,
+                AppMode::Library,
+            ));
 
         let fav_icon = if ctrl.state.is_favorite {
             &icons::STAR_FILLED
@@ -969,216 +1134,137 @@ pub mod native {
             loc.translate("action-favorite", &[])
         };
 
-        // Left: Mode | File & Clipboard | Organize, OS & Delete
-        let left_cluster = row()
-            .items_center()
-            .gap(2.0)
-            .child(mode_pill)
-            .child(toolbar_divider(k))
-            .child(tool_icon_btn(
-                k,
-                "btn-save-as",
-                &icons::SAVE,
-                loc.translate("action-save-as", &[]),
-                Some("cmd+s"),
-                IconButtonVariant::Ghost,
-                false,
-                !has_media,
-                AppCommand::RequestSaveAs,
-            ))
-            .child(tool_icon_btn(
-                k,
-                "btn-copy",
-                &icons::COPY,
-                loc.translate("action-copy", &[]),
-                Some("cmd+c"),
-                IconButtonVariant::Ghost,
-                false,
-                !has_media,
-                AppCommand::CopyToClipboard,
-            ))
-            .child(tool_icon_btn(
-                k,
-                "btn-paste",
-                &icons::CLIPBOARD,
-                loc.translate("action-paste", &[]),
-                Some("cmd+v"),
-                IconButtonVariant::Ghost,
-                false,
-                false,
-                AppCommand::PasteFromClipboard,
-            ))
-            .child(toolbar_divider(k))
-            .child(tool_icon_btn(
-                k,
-                "btn-fav",
-                fav_icon,
-                fav_tip,
-                None,
-                IconButtonVariant::Ghost,
-                ctrl.state.is_favorite,
-                !has_media,
-                AppCommand::ToggleFavorite,
-            ))
-            .child(tool_icon_btn(
-                k,
-                "btn-reveal",
-                &icons::FOLDER_OPEN,
-                loc.translate("action-reveal", &[]),
-                None,
-                IconButtonVariant::Ghost,
-                false,
-                !has_media,
-                AppCommand::RevealInFileManager,
-            ))
-            .child(tool_icon_btn(
-                k,
-                "btn-open-with",
-                &icons::EXTERNAL_LINK,
-                loc.translate("action-open-with", &[]),
-                None,
-                IconButtonVariant::Ghost,
-                false,
-                !has_media,
-                AppCommand::OpenWith,
-            ))
-            .child(tool_icon_btn(
-                k,
-                "btn-wall",
-                &icons::WALLPAPER,
-                loc.translate("action-set-wallpaper", &[]),
-                None,
-                IconButtonVariant::Ghost,
-                false,
-                !has_media,
-                AppCommand::SetWallpaper(WallpaperStyle::Fill),
-            ))
-            .child(tool_icon_btn(
-                k,
-                "btn-lock",
-                &icons::LOCK_SCREEN,
-                loc.translate("action-set-lockscreen", &[]),
-                None,
-                IconButtonVariant::Ghost,
-                false,
-                !has_media,
-                AppCommand::SetLockScreen,
-            ))
-            .child(tool_icon_btn(
-                k,
-                "btn-delete",
-                &icons::TRASH,
-                loc.translate("action-delete", &[]),
-                Some("Delete"),
-                IconButtonVariant::GhostDanger,
-                false,
-                !has_media,
-                AppCommand::RequestDeleteCurrent,
-            ));
-
-        // Center: Transform & Edit | History
+        // Center: File & Clipboard | Organize, OS & Delete (36×36 pt / 20 pt duotone icons)
         let center_cluster = row()
+            .key("rv-toolbar-center")
             .items_center()
             .gap(2.0)
             .child(tool_icon_btn(
                 k,
-                "btn-rot-l",
-                &icons::ROTATE_CCW,
-                loc.translate("action-rotate-left", &[]),
-                None,
-                IconButtonVariant::Ghost,
-                false,
-                !is_editable,
-                AppCommand::RotateLeft,
+                ToolIconSpec {
+                    key: "btn-save-as",
+                    glyph: &icons::SAVE,
+                    tooltip: loc.translate("action-save-as", &[]),
+                    shortcut: Some("cmd+s"),
+                    size: ControlSize::Regular,
+                    variant: IconButtonVariant::Ghost,
+                    active: false,
+                    disabled: !has_media,
+                    cmd: AppCommand::RequestSaveAs,
+                },
             ))
             .child(tool_icon_btn(
                 k,
-                "btn-rot-r",
-                &icons::ROTATE_CW,
-                loc.translate("action-rotate-right", &[]),
-                Some("R"),
-                IconButtonVariant::Ghost,
-                false,
-                !is_editable,
-                AppCommand::RotateRight,
+                ToolIconSpec {
+                    key: "btn-copy",
+                    glyph: &icons::COPY,
+                    tooltip: loc.translate("action-copy", &[]),
+                    shortcut: Some("cmd+c"),
+                    size: ControlSize::Regular,
+                    variant: IconButtonVariant::Ghost,
+                    active: false,
+                    disabled: !has_media,
+                    cmd: AppCommand::CopyToClipboard,
+                },
             ))
             .child(tool_icon_btn(
                 k,
-                "btn-flip-h",
-                &icons::FLIP_H,
-                loc.translate("action-flip-horizontal", &[]),
-                None,
-                IconButtonVariant::Ghost,
-                false,
-                !is_editable,
-                AppCommand::FlipHorizontal,
+                ToolIconSpec {
+                    key: "btn-paste",
+                    glyph: &icons::CLIPBOARD,
+                    tooltip: loc.translate("action-paste", &[]),
+                    shortcut: Some("cmd+v"),
+                    size: ControlSize::Regular,
+                    variant: IconButtonVariant::Ghost,
+                    active: false,
+                    disabled: false,
+                    cmd: AppCommand::PasteFromClipboard,
+                },
+            ))
+            .child(toolbar_divider(t))
+            .child(tool_icon_btn(
+                k,
+                ToolIconSpec {
+                    key: "btn-fav",
+                    glyph: fav_icon,
+                    tooltip: fav_tip,
+                    shortcut: None,
+                    size: ControlSize::Regular,
+                    variant: IconButtonVariant::Ghost,
+                    active: ctrl.state.is_favorite,
+                    disabled: !has_media,
+                    cmd: AppCommand::ToggleFavorite,
+                },
             ))
             .child(tool_icon_btn(
                 k,
-                "btn-flip-v",
-                &icons::FLIP_V,
-                loc.translate("action-flip-vertical", &[]),
-                None,
-                IconButtonVariant::Ghost,
-                false,
-                !is_editable,
-                AppCommand::FlipVertical,
+                ToolIconSpec {
+                    key: "btn-reveal",
+                    glyph: &icons::FOLDER_OPEN,
+                    tooltip: loc.translate("action-reveal", &[]),
+                    shortcut: None,
+                    size: ControlSize::Regular,
+                    variant: IconButtonVariant::Ghost,
+                    active: false,
+                    disabled: !has_media,
+                    cmd: AppCommand::RevealInFileManager,
+                },
             ))
             .child(tool_icon_btn(
                 k,
-                "btn-crop",
-                &icons::CROP,
-                loc.translate("action-crop", &[]),
-                None,
-                IconButtonVariant::Ghost,
-                ctrl.state.is_crop_mode,
-                !is_editable,
-                AppCommand::ToggleCropMode,
+                ToolIconSpec {
+                    key: "btn-open-with",
+                    glyph: &icons::EXTERNAL_LINK,
+                    tooltip: loc.translate("action-open-with", &[]),
+                    shortcut: None,
+                    size: ControlSize::Regular,
+                    variant: IconButtonVariant::Ghost,
+                    active: false,
+                    disabled: !has_media,
+                    cmd: AppCommand::OpenWith,
+                },
             ))
             .child(tool_icon_btn(
                 k,
-                "btn-resize",
-                &icons::RESIZE,
-                loc.translate("action-resize", &[]),
-                None,
-                IconButtonVariant::Ghost,
-                ctrl.state.is_resize_dialog_open,
-                !is_editable,
-                AppCommand::ToggleResizeDialog,
-            ))
-            .child(toolbar_divider(k))
-            .child(tool_icon_btn(
-                k,
-                "btn-undo",
-                &icons::UNDO,
-                loc.translate("action-undo", &[]),
-                Some("cmd+z"),
-                IconButtonVariant::Ghost,
-                false,
-                !ctrl.state.edit_stack.can_undo(),
-                AppCommand::Undo,
+                ToolIconSpec {
+                    key: "btn-wall",
+                    glyph: &icons::WALLPAPER,
+                    tooltip: loc.translate("action-set-wallpaper", &[]),
+                    shortcut: None,
+                    size: ControlSize::Regular,
+                    variant: IconButtonVariant::Ghost,
+                    active: false,
+                    disabled: !has_media,
+                    cmd: AppCommand::SetWallpaper(WallpaperStyle::Fill),
+                },
             ))
             .child(tool_icon_btn(
                 k,
-                "btn-redo",
-                &icons::REDO,
-                loc.translate("action-redo", &[]),
-                Some("cmd+y"),
-                IconButtonVariant::Ghost,
-                false,
-                !ctrl.state.edit_stack.can_redo(),
-                AppCommand::Redo,
+                ToolIconSpec {
+                    key: "btn-lock",
+                    glyph: &icons::LOCK_SCREEN,
+                    tooltip: loc.translate("action-set-lockscreen", &[]),
+                    shortcut: None,
+                    size: ControlSize::Regular,
+                    variant: IconButtonVariant::Ghost,
+                    active: false,
+                    disabled: !has_media,
+                    cmd: AppCommand::SetLockScreen,
+                },
             ))
             .child(tool_icon_btn(
                 k,
-                "btn-reset",
-                &icons::RESET,
-                loc.translate("action-reset-edits", &[]),
-                None,
-                IconButtonVariant::Ghost,
-                false,
-                !is_dirty,
-                AppCommand::ResetEdits,
+                ToolIconSpec {
+                    key: "btn-delete",
+                    glyph: &icons::TRASH,
+                    tooltip: loc.translate("action-delete", &[]),
+                    shortcut: Some("Delete"),
+                    size: ControlSize::Regular,
+                    variant: IconButtonVariant::GhostDanger,
+                    active: false,
+                    disabled: !has_media,
+                    cmd: AppCommand::RequestDeleteCurrent,
+                },
             ));
 
         let fs_icon = if ctrl.state.is_fullscreen {
@@ -1187,77 +1273,102 @@ pub mod native {
             &icons::MAXIMIZE
         };
 
-        // Right: Zoom | View & Settings
-        let right_cluster = row()
-            .items_center()
+        let zoom_capsule = row()
+            .padding(2.0)
             .gap(2.0)
+            .items_center()
+            .radius(9.0)
+            .fill(t.canvas)
+            .border(1.0, t.border)
             .child(tool_icon_btn(
                 k,
-                "btn-zoom-out",
-                &icons::ZOOM_OUT,
-                loc.translate("action-zoom-out", &[]),
-                Some("-"),
-                IconButtonVariant::Ghost,
-                false,
-                !has_media,
-                AppCommand::ZoomAt {
-                    factor: 0.8,
-                    cursor_nx: 0.5,
-                    cursor_ny: 0.5,
-                    viewport_w: vp_size[0],
-                    viewport_h: vp_size[1],
-                    dpi_scale,
+                ToolIconSpec {
+                    key: "btn-zoom-out",
+                    glyph: &icons::ZOOM_OUT,
+                    tooltip: loc.translate("action-zoom-out", &[]),
+                    shortcut: Some("-"),
+                    size: ControlSize::Small,
+                    variant: IconButtonVariant::Ghost,
+                    active: false,
+                    disabled: !has_media,
+                    cmd: AppCommand::ZoomAt {
+                        factor: 0.8,
+                        cursor_nx: 0.5,
+                        cursor_ny: 0.5,
+                        viewport_w: vp_size[0],
+                        viewport_h: vp_size[1],
+                        dpi_scale,
+                    },
                 },
             ))
             .child(pill_btn(
-                k,
-                "btn-zoom",
-                ctrl.format_zoom_label(),
-                ButtonVariant::Ghost,
-                false,
-                !has_media,
-                AppCommand::ToggleZoomFitOrActual,
-            ))
-            .child(tool_icon_btn(
-                k,
-                "btn-zoom-in",
-                &icons::ZOOM_IN,
-                loc.translate("action-zoom-in", &[]),
-                Some("+"),
-                IconButtonVariant::Ghost,
-                false,
-                !has_media,
-                AppCommand::ZoomAt {
-                    factor: 1.25,
-                    cursor_nx: 0.5,
-                    cursor_ny: 0.5,
-                    viewport_w: vp_size[0],
-                    viewport_h: vp_size[1],
-                    dpi_scale,
+                t,
+                PillButtonSpec {
+                    key: "btn-zoom",
+                    label: ctrl.format_zoom_label(),
+                    size: ControlSize::Small,
+                    variant: ButtonVariant::Ghost,
+                    active: false,
+                    disabled: !has_media,
+                    cmd: AppCommand::ToggleZoomFitOrActual,
                 },
             ))
-            .child(toolbar_divider(k))
             .child(tool_icon_btn(
                 k,
-                "btn-inspector",
-                &icons::SIDEBAR,
-                loc.translate("action-inspector", &[]),
-                Some("I"),
-                IconButtonVariant::Ghost,
-                ctrl.state.is_inspector_open,
-                false,
-                AppCommand::ToggleInspector,
+                ToolIconSpec {
+                    key: "btn-zoom-in",
+                    glyph: &icons::ZOOM_IN,
+                    tooltip: loc.translate("action-zoom-in", &[]),
+                    shortcut: Some("+"),
+                    size: ControlSize::Small,
+                    variant: IconButtonVariant::Ghost,
+                    active: false,
+                    disabled: !has_media,
+                    cmd: AppCommand::ZoomAt {
+                        factor: 1.25,
+                        cursor_nx: 0.5,
+                        cursor_ny: 0.5,
+                        viewport_w: vp_size[0],
+                        viewport_h: vp_size[1],
+                        dpi_scale,
+                    },
+                },
+            ));
+
+        // Right: Zoom capsule | Inspector, Fullscreen, Settings
+        let right_cluster = row()
+            .key("rv-toolbar-right")
+            .items_center()
+            .gap(2.0)
+            .child(zoom_capsule)
+            .child(toolbar_divider(t))
+            .child(tool_icon_btn(
+                k,
+                ToolIconSpec {
+                    key: "btn-inspector",
+                    glyph: &icons::SIDEBAR,
+                    tooltip: loc.translate("action-inspector", &[]),
+                    shortcut: Some("I"),
+                    size: ControlSize::Regular,
+                    variant: IconButtonVariant::Ghost,
+                    active: ctrl.state.is_inspector_open,
+                    disabled: false,
+                    cmd: AppCommand::ToggleInspector,
+                },
             ))
             .child(tool_icon_btn(
                 k,
-                "btn-fullscreen",
-                fs_icon,
-                loc.translate("action-fullscreen", &[]),
-                Some("F11"),
-                IconButtonVariant::Ghost,
-                ctrl.state.is_fullscreen,
-                false,
-                AppCommand::ToggleFullscreen,
+                ToolIconSpec {
+                    key: "btn-fullscreen",
+                    glyph: fs_icon,
+                    tooltip: loc.translate("action-fullscreen", &[]),
+                    shortcut: Some("F11"),
+                    size: ControlSize::Regular,
+                    variant: IconButtonVariant::Ghost,
+                    active: ctrl.state.is_fullscreen,
+                    disabled: false,
+                    cmd: AppCommand::ToggleFullscreen,
+                },
             ))
             .child(
                 IconButton::new(&icons::SETTINGS)
@@ -1277,24 +1388,181 @@ pub mod native {
         row()
             .key("rv-toolbar")
             .w_full()
-            .h(44.0)
-            .px(10.0)
+            .min_h(62.0)
+            .px(14.0)
+            .py(8.0)
             .gap(8.0)
             .items_center()
             .justify_between()
-            .fill(k.c.layer_01)
-            .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_muted)
-            .child(left_cluster)
+            .fill(t.raised)
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+            .child(mode_pill)
             .child(center_cluster)
             .child(right_cluster)
     }
 
-    fn settings_section(k: &Kit, title: String, rows: Vec<El>) -> El {
+    fn build_edit_rail(state: &RuneShellState, t: &StudioTheme) -> El {
+        let ctrl = &state.controller;
+        let loc = ctrl.localizer();
+        let k = &t.kit;
+        let is_editable = matches!(
+            ctrl.state.active_media.as_deref(),
+            Some(MediaContent::Still(_) | MediaContent::Animated { .. })
+        );
+        let is_dirty = ctrl.state.edit_stack.is_dirty();
+
+        let items = col()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .py(10.0)
+            .gap(4.0)
+            .items_center()
+            .scroll(ScrollSpec::default())
+            .child(tool_icon_btn(
+                k,
+                ToolIconSpec {
+                    key: "btn-rot-l",
+                    glyph: &icons::ROTATE_CCW,
+                    tooltip: loc.translate("action-rotate-left", &[]),
+                    shortcut: None,
+                    size: ControlSize::Large,
+                    variant: IconButtonVariant::Ghost,
+                    active: false,
+                    disabled: !is_editable,
+                    cmd: AppCommand::RotateLeft,
+                },
+            ))
+            .child(tool_icon_btn(
+                k,
+                ToolIconSpec {
+                    key: "btn-rot-r",
+                    glyph: &icons::ROTATE_CW,
+                    tooltip: loc.translate("action-rotate-right", &[]),
+                    shortcut: Some("R"),
+                    size: ControlSize::Large,
+                    variant: IconButtonVariant::Ghost,
+                    active: false,
+                    disabled: !is_editable,
+                    cmd: AppCommand::RotateRight,
+                },
+            ))
+            .child(tool_icon_btn(
+                k,
+                ToolIconSpec {
+                    key: "btn-flip-h",
+                    glyph: &icons::FLIP_H,
+                    tooltip: loc.translate("action-flip-horizontal", &[]),
+                    shortcut: None,
+                    size: ControlSize::Large,
+                    variant: IconButtonVariant::Ghost,
+                    active: false,
+                    disabled: !is_editable,
+                    cmd: AppCommand::FlipHorizontal,
+                },
+            ))
+            .child(tool_icon_btn(
+                k,
+                ToolIconSpec {
+                    key: "btn-flip-v",
+                    glyph: &icons::FLIP_V,
+                    tooltip: loc.translate("action-flip-vertical", &[]),
+                    shortcut: None,
+                    size: ControlSize::Large,
+                    variant: IconButtonVariant::Ghost,
+                    active: false,
+                    disabled: !is_editable,
+                    cmd: AppCommand::FlipVertical,
+                },
+            ))
+            .child(tool_icon_btn(
+                k,
+                ToolIconSpec {
+                    key: "btn-crop",
+                    glyph: &icons::CROP,
+                    tooltip: loc.translate("action-crop", &[]),
+                    shortcut: None,
+                    size: ControlSize::Large,
+                    variant: IconButtonVariant::Ghost,
+                    active: ctrl.state.is_crop_mode,
+                    disabled: !is_editable,
+                    cmd: AppCommand::ToggleCropMode,
+                },
+            ))
+            .child(tool_icon_btn(
+                k,
+                ToolIconSpec {
+                    key: "btn-resize",
+                    glyph: &icons::RESIZE,
+                    tooltip: loc.translate("action-resize", &[]),
+                    shortcut: None,
+                    size: ControlSize::Large,
+                    variant: IconButtonVariant::Ghost,
+                    active: ctrl.state.is_resize_dialog_open,
+                    disabled: !is_editable,
+                    cmd: AppCommand::ToggleResizeDialog,
+                },
+            ))
+            .child(rail_divider(t))
+            .child(tool_icon_btn(
+                k,
+                ToolIconSpec {
+                    key: "btn-undo",
+                    glyph: &icons::UNDO,
+                    tooltip: loc.translate("action-undo", &[]),
+                    shortcut: Some("cmd+z"),
+                    size: ControlSize::Large,
+                    variant: IconButtonVariant::Ghost,
+                    active: false,
+                    disabled: !ctrl.state.edit_stack.can_undo(),
+                    cmd: AppCommand::Undo,
+                },
+            ))
+            .child(tool_icon_btn(
+                k,
+                ToolIconSpec {
+                    key: "btn-redo",
+                    glyph: &icons::REDO,
+                    tooltip: loc.translate("action-redo", &[]),
+                    shortcut: Some("cmd+y"),
+                    size: ControlSize::Large,
+                    variant: IconButtonVariant::Ghost,
+                    active: false,
+                    disabled: !ctrl.state.edit_stack.can_redo(),
+                    cmd: AppCommand::Redo,
+                },
+            ))
+            .child(tool_icon_btn(
+                k,
+                ToolIconSpec {
+                    key: "btn-reset",
+                    glyph: &icons::RESET,
+                    tooltip: loc.translate("action-reset-edits", &[]),
+                    shortcut: None,
+                    size: ControlSize::Large,
+                    variant: IconButtonVariant::Ghost,
+                    active: false,
+                    disabled: !is_dirty,
+                    cmd: AppCommand::ResetEdits,
+                },
+            ));
+
+        col()
+            .key("rv-edit-rail")
+            .w(62.0)
+            .h_full()
+            .fill(t.panel)
+            .border_sides([0.0, 1.0, 0.0, 0.0], t.border)
+            .child(items)
+    }
+
+    fn settings_section(t: &StudioTheme, title: String, rows: Vec<El>) -> El {
+        let k = &t.kit;
         let mut card = col()
             .w_full()
-            .radius(k.radius.md)
-            .fill(k.c.layer_01)
-            .border(1.0, k.c.border_muted);
+            .radius(k.radius.lg)
+            .fill(t.panel)
+            .border(1.0, t.border);
         for (i, item) in rows.into_iter().enumerate() {
             if i > 0 {
                 card = card.child(el().w_full().h(1.0).fill(k.c.border_muted));
@@ -1303,8 +1571,12 @@ pub mod native {
         }
         col()
             .w_full()
-            .gap(6.0)
-            .child(text(title).font(k.ty.small_medium).color(k.c.text_muted))
+            .gap(8.0)
+            .child(
+                text(title.to_uppercase())
+                    .font(t.section_heading_style())
+                    .color(k.c.text_muted),
+            )
             .child(card)
     }
 
@@ -1314,16 +1586,16 @@ pub mod native {
         label: String,
         control: El,
     ) -> El {
-        let mut label_cluster = row().items_center().gap(6.0).min_w(0.0).shrink();
+        let mut label_cluster = row().items_center().gap(9.0).min_w(0.0).shrink();
         if let Some(glyph) = leading_icon {
-            label_cluster = label_cluster.child(icon(glyph, 14.0).color(k.c.text_muted));
+            label_cluster = label_cluster.child(icon(glyph, 20.0).color(k.c.icon_muted));
         }
         label_cluster = label_cluster.child(text(label).font(k.ty.ui).color(k.c.text_base));
 
         row()
             .w_full()
-            .px(12.0)
-            .py(10.0)
+            .px(14.0)
+            .py(12.0)
             .gap(12.0)
             .items_center()
             .justify_between()
@@ -1331,12 +1603,43 @@ pub mod native {
             .child(control)
     }
 
-    fn build_settings_dialog(state: &RuneShellState, k: &Kit, overlays: &mut Vec<El>) {
+    fn settings_described_row(
+        k: &Kit,
+        leading_icon: Option<&'static Icon>,
+        label: String,
+        description: String,
+        control: El,
+    ) -> El {
+        let label_col = col()
+            .gap(3.0)
+            .min_w(0.0)
+            .grow(1.0)
+            .child(text(label).font(k.ty.ui).color(k.c.text_base))
+            .child(text(description).font(k.ty.small).color(k.c.text_muted));
+        let mut left = row().items_center().gap(10.0).min_w(0.0).grow(1.0);
+        if let Some(glyph) = leading_icon {
+            left = left.child(icon(glyph, 20.0).color(k.c.icon_muted));
+        }
+        left = left.child(label_col);
+
+        row()
+            .w_full()
+            .px(14.0)
+            .py(12.0)
+            .gap(14.0)
+            .items_center()
+            .justify_between()
+            .child(left)
+            .child(control)
+    }
+
+    fn build_settings_dialog(state: &RuneShellState, t: &StudioTheme, overlays: &mut Vec<El>) {
         const JPEG_QUALITY_PRESETS: [u8; 4] = [80, 90, 92, 96];
         const LOCALE_LABELS: [&str; 4] = ["English", "Deutsch", "Français", "Español"];
 
         let ctrl = &state.controller;
         let loc = ctrl.localizer();
+        let k = &t.kit;
 
         let theme_idx = match ctrl.state.config.theme {
             ThemeMode::System => 0,
@@ -1405,6 +1708,7 @@ pub mod native {
         let wrap_label = loc.translate("settings-wrap-navigation", &[]);
         let wrap_control = Switch::new(ctrl.state.config.wrap_navigation)
             .key("settings-wrap")
+            .control_size(ControlSize::Small)
             .label(wrap_label.clone())
             .hide_label()
             .on_toggle_tx(|s: &mut RuneShellState, tx: &mut Tx| {
@@ -1430,9 +1734,74 @@ pub mod native {
             })
             .build(k);
 
+        let supported_image_count = rv_domain::ImageFormatKind::supported_image_extensions().len();
+        let assign_images_button = Button::new(loc.translate("action-assign-image-files", &[]))
+            .icon(&icons::EXTERNAL_LINK)
+            .control_size(ControlSize::Regular)
+            .variant(ButtonVariant::Submit)
+            .on_press(|s: &mut RuneShellState, tx: &mut Tx| {
+                s.dispatch_cmd(AppCommand::RegisterImageAssociations, tx);
+            })
+            .build(k)
+            .key("btn-settings-associations")
+            .keyboard_focus_only();
+
+        let mut associations_card_body = col().w_full().child(
+            settings_described_row(
+                k,
+                Some(&icons::IMAGE),
+                loc.translate("settings-default-image-viewer", &[]),
+                loc.translate(
+                    "settings-default-image-viewer-hint",
+                    &[("count", supported_image_count.to_string())],
+                ),
+                assign_images_button,
+            )
+            .key("settings-associations-row"),
+        );
+
+        if let Some(notice) = ctrl.state.last_notice.as_ref().filter(|n| {
+            n.message_key == "notice-associations-registered"
+                || (n.is_error && n.message_key == "err-os-action-failed")
+        }) {
+            let tone = if notice.is_error {
+                &k.c.danger
+            } else {
+                &k.c.info
+            };
+            let status_icon = if notice.is_error {
+                &icons::ALERT
+            } else {
+                &icons::CHECK_CIRCLE
+            };
+            let detail = notice.detail.clone().unwrap_or_default();
+            let message = loc.translate(&notice.message_key, &[("detail", detail)]);
+            associations_card_body = associations_card_body.child(
+                row()
+                    .key("settings-associations-status")
+                    .mx(12.0)
+                    .mb(12.0)
+                    .px(12.0)
+                    .py(9.0)
+                    .gap(9.0)
+                    .items_center()
+                    .radius(k.radius.md)
+                    .fill(tone.bg)
+                    .border(1.0, tone.border)
+                    .child(icon(status_icon, 18.0).color(tone.icon))
+                    .child(
+                        text(message)
+                            .font(k.ty.small)
+                            .color(tone.fg)
+                            .grow(1.0)
+                            .min_w(0.0),
+                    ),
+            );
+        }
+
         let logs_button = Button::new(loc.translate("action-open-logs", &[]))
             .icon(&icons::TERMINAL)
-            .control_size(ControlSize::Small)
+            .control_size(ControlSize::Regular)
             .variant(ButtonVariant::Neutral)
             .on_press(|s: &mut RuneShellState, tx: &mut Tx| {
                 s.dispatch_cmd(AppCommand::OpenLogFolder, tx);
@@ -1445,7 +1814,7 @@ pub mod native {
             .w_full()
             .gap(16.0)
             .child(settings_section(
-                k,
+                t,
                 loc.translate("settings-appearance", &[]),
                 vec![
                     settings_row(k, None, loc.translate("settings-theme", &[]), theme_control),
@@ -1464,7 +1833,7 @@ pub mod native {
                 ],
             ))
             .child(settings_section(
-                k,
+                t,
                 loc.translate("settings-behavior", &[]),
                 vec![
                     settings_row(k, None, wrap_label, wrap_control),
@@ -1477,7 +1846,12 @@ pub mod native {
                 ],
             ))
             .child(settings_section(
-                k,
+                t,
+                loc.translate("settings-file-associations", &[]),
+                vec![associations_card_body],
+            ))
+            .child(settings_section(
+                t,
                 loc.translate("settings-diagnostics", &[]),
                 vec![settings_row(
                     k,
@@ -1490,7 +1864,7 @@ pub mod native {
         let footer = row().child(
             Button::new(loc.translate("action-close", &[]))
                 .control_size(ControlSize::Regular)
-                .variant(ButtonVariant::Contrast)
+                .variant(ButtonVariant::Submit)
                 .on_press(|s: &mut RuneShellState| {
                     s.is_settings_open = false;
                 })
@@ -1501,7 +1875,7 @@ pub mod native {
 
         Dialog::new("settings", loc.translate("settings-title", &[]))
             .open(state.is_settings_open)
-            .width(560.0)
+            .width(640.0)
             .fit()
             .body_padded(true)
             .body_scrollable(true)
@@ -1515,28 +1889,21 @@ pub mod native {
             .build(k, overlays);
     }
 
-    trait PillContainerExt {
-        fn p_container(self, k: &Kit) -> Self;
-    }
-
-    impl PillContainerExt for El {
-        fn p_container(self, k: &Kit) -> Self {
-            self.padding(2.0)
-                .radius(k.radius.md)
-                .fill(k.c.layer_02)
-                .border(1.0, k.c.border_muted)
-        }
-    }
-
     fn build_notice_banner(
-        k: &Kit,
+        t: &StudioTheme,
         loc: &dyn rv_domain::Localizer,
         notice: &rv_app::StatusNotice,
     ) -> El {
+        let k = &t.kit;
         let tone = if notice.is_error {
             &k.c.danger
         } else {
             &k.c.info
+        };
+        let notice_icon = if notice.is_error {
+            &icons::ALERT
+        } else {
+            &icons::CHECK_CIRCLE
         };
         let detail = notice.detail.clone().unwrap_or_default();
         let message = loc.translate(&notice.message_key, &[("detail", detail)]);
@@ -1544,36 +1911,41 @@ pub mod native {
         row()
             .key("rv-notice")
             .w_full()
-            .px(12.0)
-            .py(6.0)
-            .gap(8.0)
+            .px(14.0)
+            .py(7.0)
+            .gap(10.0)
             .items_center()
             .fill(tone.bg)
             .border_sides([0.0, 0.0, 1.0, 0.0], tone.border)
-            .child(icon(&icons::ALERT, 16.0).color(tone.icon))
+            .child(icon(notice_icon, 20.0).color(tone.icon))
             .child(
                 text(message)
                     .font(k.ty.ui)
                     .color(tone.fg)
                     .grow(1.0)
+                    .min_w(0.0)
                     .truncate(),
             )
             .child(tool_icon_btn(
                 k,
-                "btn-notice-dismiss",
-                &icons::CLOSE,
-                loc.translate("action-dismiss", &[]),
-                Some("Escape"),
-                IconButtonVariant::Ghost,
-                false,
-                false,
-                AppCommand::ClearNotice,
+                ToolIconSpec {
+                    key: "btn-notice-dismiss",
+                    glyph: &icons::CLOSE,
+                    tooltip: loc.translate("action-dismiss", &[]),
+                    shortcut: Some("Escape"),
+                    size: ControlSize::Small,
+                    variant: IconButtonVariant::Ghost,
+                    active: false,
+                    disabled: false,
+                    cmd: AppCommand::ClearNotice,
+                },
             ))
     }
 
-    fn build_unsaved_guard_bar(state: &RuneShellState, k: &Kit) -> El {
+    fn build_unsaved_guard_bar(state: &RuneShellState, t: &StudioTheme) -> El {
         let ctrl = &state.controller;
         let loc = ctrl.localizer();
+        let k = &t.kit;
         let filename = ctrl
             .state
             .active_path
@@ -1586,28 +1958,32 @@ pub mod native {
         row()
             .key("rv-unsaved-bar")
             .w_full()
-            .px(12.0)
+            .px(14.0)
             .py(8.0)
             .gap(8.0)
             .items_center()
             .fill(k.c.warning.bg)
             .border_sides([0.0, 0.0, 1.0, 0.0], k.c.warning.border)
-            .child(icon(&icons::ALERT, 16.0).color(k.c.warning.icon))
+            .child(icon(&icons::ALERT, 20.0).color(k.c.warning.icon))
             .child(
                 text(body)
                     .font(k.ty.ui_medium)
                     .color(k.c.warning.fg)
                     .grow(1.0)
+                    .min_w(0.0)
                     .truncate(),
             )
             .child(pill_btn(
-                k,
-                "guard-overwrite",
-                loc.translate("guard-overwrite", &[]),
-                ButtonVariant::Contrast,
-                false,
-                false,
-                AppCommand::ResolveUnsavedGuard(UnsavedDecision::OverwriteOriginal),
+                t,
+                PillButtonSpec {
+                    key: "guard-overwrite",
+                    label: loc.translate("guard-overwrite", &[]),
+                    size: ControlSize::Small,
+                    variant: ButtonVariant::Submit,
+                    active: false,
+                    disabled: false,
+                    cmd: AppCommand::ResolveUnsavedGuard(UnsavedDecision::OverwriteOriginal),
+                },
             ))
             .child(
                 Button::new(loc.translate("guard-save-copy", &[]))
@@ -1631,28 +2007,35 @@ pub mod native {
                     .keyboard_focus_only(),
             )
             .child(pill_btn(
-                k,
-                "guard-discard",
-                loc.translate("guard-discard", &[]),
-                ButtonVariant::Danger,
-                false,
-                false,
-                AppCommand::ResolveUnsavedGuard(UnsavedDecision::DiscardChanges),
+                t,
+                PillButtonSpec {
+                    key: "guard-discard",
+                    label: loc.translate("guard-discard", &[]),
+                    size: ControlSize::Small,
+                    variant: ButtonVariant::Danger,
+                    active: false,
+                    disabled: false,
+                    cmd: AppCommand::ResolveUnsavedGuard(UnsavedDecision::DiscardChanges),
+                },
             ))
             .child(pill_btn(
-                k,
-                "guard-cancel",
-                loc.translate("guard-cancel", &[]),
-                ButtonVariant::Ghost,
-                false,
-                false,
-                AppCommand::ResolveUnsavedGuard(UnsavedDecision::Cancel),
+                t,
+                PillButtonSpec {
+                    key: "guard-cancel",
+                    label: loc.translate("guard-cancel", &[]),
+                    size: ControlSize::Small,
+                    variant: ButtonVariant::Ghost,
+                    active: false,
+                    disabled: false,
+                    cmd: AppCommand::ResolveUnsavedGuard(UnsavedDecision::Cancel),
+                },
             ))
     }
 
-    fn build_crop_bar(state: &RuneShellState, k: &Kit) -> El {
+    fn build_crop_bar(state: &RuneShellState, t: &StudioTheme) -> El {
         let ctrl = &state.controller;
         let loc = ctrl.localizer();
+        let k = &t.kit;
         let active_preset = ctrl.state.crop_preset;
 
         let inner = row()
@@ -1661,87 +2044,113 @@ pub mod native {
             .py(6.0)
             .gap(6.0)
             .items_center()
-            .radius(k.radius.md)
-            .fill(k.c.layer_02)
-            .border(1.0, k.c.border_base)
-            .child(icon(&icons::CROP, 15.0).color(k.c.icon_muted))
+            .radius(k.radius.lg)
+            .fill(t.raised)
+            .border(1.0, t.border)
+            .child(icon(&icons::CROP, 20.0).color(t.accent_text))
             .child(pill_btn(
-                k,
-                "crop-free",
-                loc.translate("crop-free", &[]),
-                ButtonVariant::Ghost,
-                active_preset == CropAspectPreset::Free,
-                false,
-                AppCommand::SetCropAspectPreset(CropAspectPreset::Free),
+                t,
+                PillButtonSpec {
+                    key: "crop-free",
+                    label: loc.translate("crop-free", &[]),
+                    size: ControlSize::Small,
+                    variant: ButtonVariant::Ghost,
+                    active: active_preset == CropAspectPreset::Free,
+                    disabled: false,
+                    cmd: AppCommand::SetCropAspectPreset(CropAspectPreset::Free),
+                },
             ))
             .child(pill_btn(
-                k,
-                "crop-1x1",
-                loc.translate("crop-square", &[]),
-                ButtonVariant::Ghost,
-                active_preset == CropAspectPreset::Square1x1,
-                false,
-                AppCommand::SetCropAspectPreset(CropAspectPreset::Square1x1),
+                t,
+                PillButtonSpec {
+                    key: "crop-1x1",
+                    label: loc.translate("crop-square", &[]),
+                    size: ControlSize::Small,
+                    variant: ButtonVariant::Ghost,
+                    active: active_preset == CropAspectPreset::Square1x1,
+                    disabled: false,
+                    cmd: AppCommand::SetCropAspectPreset(CropAspectPreset::Square1x1),
+                },
             ))
             .child(pill_btn(
-                k,
-                "crop-4x3",
-                loc.translate("crop-4x3", &[]),
-                ButtonVariant::Ghost,
-                active_preset == CropAspectPreset::Ratio4x3,
-                false,
-                AppCommand::SetCropAspectPreset(CropAspectPreset::Ratio4x3),
+                t,
+                PillButtonSpec {
+                    key: "crop-4x3",
+                    label: loc.translate("crop-4x3", &[]),
+                    size: ControlSize::Small,
+                    variant: ButtonVariant::Ghost,
+                    active: active_preset == CropAspectPreset::Ratio4x3,
+                    disabled: false,
+                    cmd: AppCommand::SetCropAspectPreset(CropAspectPreset::Ratio4x3),
+                },
             ))
             .child(pill_btn(
-                k,
-                "crop-16x9",
-                loc.translate("crop-16x9", &[]),
-                ButtonVariant::Ghost,
-                active_preset == CropAspectPreset::Ratio16x9,
-                false,
-                AppCommand::SetCropAspectPreset(CropAspectPreset::Ratio16x9),
+                t,
+                PillButtonSpec {
+                    key: "crop-16x9",
+                    label: loc.translate("crop-16x9", &[]),
+                    size: ControlSize::Small,
+                    variant: ButtonVariant::Ghost,
+                    active: active_preset == CropAspectPreset::Ratio16x9,
+                    disabled: false,
+                    cmd: AppCommand::SetCropAspectPreset(CropAspectPreset::Ratio16x9),
+                },
             ))
             .child(pill_btn(
-                k,
-                "crop-orig",
-                loc.translate("crop-original", &[]),
-                ButtonVariant::Ghost,
-                active_preset == CropAspectPreset::Original,
-                false,
-                AppCommand::SetCropAspectPreset(CropAspectPreset::Original),
+                t,
+                PillButtonSpec {
+                    key: "crop-orig",
+                    label: loc.translate("crop-original", &[]),
+                    size: ControlSize::Small,
+                    variant: ButtonVariant::Ghost,
+                    active: active_preset == CropAspectPreset::Original,
+                    disabled: false,
+                    cmd: AppCommand::SetCropAspectPreset(CropAspectPreset::Original),
+                },
             ))
-            .child(toolbar_divider(k))
+            .child(toolbar_divider(t))
             .child(pill_btn(
-                k,
-                "crop-commit",
-                loc.translate("action-crop-apply", &[]),
-                ButtonVariant::Submit,
-                false,
-                false,
-                AppCommand::CommitCropDraft,
+                t,
+                PillButtonSpec {
+                    key: "crop-commit",
+                    label: loc.translate("action-crop-apply", &[]),
+                    size: ControlSize::Small,
+                    variant: ButtonVariant::Submit,
+                    active: false,
+                    disabled: false,
+                    cmd: AppCommand::CommitCropDraft,
+                },
             ))
             .child(tool_icon_btn(
                 k,
-                "crop-close",
-                &icons::CLOSE,
-                loc.translate("action-dismiss", &[]),
-                Some("Escape"),
-                IconButtonVariant::Ghost,
-                false,
-                false,
-                AppCommand::ToggleCropMode,
+                ToolIconSpec {
+                    key: "crop-close",
+                    glyph: &icons::CLOSE,
+                    tooltip: loc.translate("action-dismiss", &[]),
+                    shortcut: Some("Escape"),
+                    size: ControlSize::Small,
+                    variant: IconButtonVariant::Ghost,
+                    active: false,
+                    disabled: false,
+                    cmd: AppCommand::ToggleCropMode,
+                },
             ));
 
         row()
+            .key("rv-crop-bar-wrap")
             .w_full()
-            .py(6.0)
+            .px(12.0)
+            .py(8.0)
             .justify_center()
+            .fill(t.panel)
+            .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_muted)
             .child(apply_shadows(inner, &k.elevation.floating))
     }
 
-    fn build_resize_bar(state: &RuneShellState, k: &Kit) -> El {
+    fn build_resize_bar(state: &RuneShellState, t: &StudioTheme) -> El {
         let ctrl = &state.controller;
         let loc = ctrl.localizer();
+        let k = &t.kit;
         let d = ctrl.state.resize_draft;
         let lock_icon = if d.aspect_locked {
             &icons::LOCK
@@ -1755,16 +2164,16 @@ pub mod native {
             .py(6.0)
             .gap(6.0)
             .items_center()
-            .radius(k.radius.md)
-            .fill(k.c.layer_02)
-            .border(1.0, k.c.border_base)
-            .child(icon(&icons::RESIZE, 15.0).color(k.c.icon_muted))
+            .radius(k.radius.lg)
+            .fill(t.raised)
+            .border(1.0, t.border)
+            .child(icon(&icons::RESIZE, 20.0).color(t.accent_text))
             .child(
                 row()
-                    .px(8.0)
-                    .py(3.0)
+                    .px(10.0)
+                    .py(5.0)
                     .radius(k.radius.sm)
-                    .fill(k.c.bg_deep)
+                    .fill(t.canvas)
                     .border(1.0, k.c.border_muted)
                     .child(
                         text(format!("{} × {} ({:.0}%)", d.width, d.height, d.percent))
@@ -1774,93 +2183,138 @@ pub mod native {
             )
             .child(tool_icon_btn(
                 k,
-                "rs-lock",
-                lock_icon,
-                loc.translate("action-resize", &[]),
-                None,
-                IconButtonVariant::Ghost,
-                d.aspect_locked,
-                false,
-                AppCommand::ToggleResizeAspectLock,
+                ToolIconSpec {
+                    key: "rs-lock",
+                    glyph: lock_icon,
+                    tooltip: loc.translate("action-resize", &[]),
+                    shortcut: None,
+                    size: ControlSize::Small,
+                    variant: IconButtonVariant::Ghost,
+                    active: d.aspect_locked,
+                    disabled: false,
+                    cmd: AppCommand::ToggleResizeAspectLock,
+                },
             ))
             .child(pill_btn(
-                k,
-                "rs-25",
-                "25%".into(),
-                ButtonVariant::Ghost,
-                (d.percent - 25.0).abs() < 0.5,
-                false,
-                AppCommand::UpdateResizePercent(25.0),
+                t,
+                PillButtonSpec {
+                    key: "rs-25",
+                    label: "25%".into(),
+                    size: ControlSize::Small,
+                    variant: ButtonVariant::Ghost,
+                    active: (d.percent - 25.0).abs() < 0.5,
+                    disabled: false,
+                    cmd: AppCommand::UpdateResizePercent(25.0),
+                },
             ))
             .child(pill_btn(
-                k,
-                "rs-50",
-                "50%".into(),
-                ButtonVariant::Ghost,
-                (d.percent - 50.0).abs() < 0.5,
-                false,
-                AppCommand::UpdateResizePercent(50.0),
+                t,
+                PillButtonSpec {
+                    key: "rs-50",
+                    label: "50%".into(),
+                    size: ControlSize::Small,
+                    variant: ButtonVariant::Ghost,
+                    active: (d.percent - 50.0).abs() < 0.5,
+                    disabled: false,
+                    cmd: AppCommand::UpdateResizePercent(50.0),
+                },
             ))
             .child(pill_btn(
-                k,
-                "rs-75",
-                "75%".into(),
-                ButtonVariant::Ghost,
-                (d.percent - 75.0).abs() < 0.5,
-                false,
-                AppCommand::UpdateResizePercent(75.0),
+                t,
+                PillButtonSpec {
+                    key: "rs-75",
+                    label: "75%".into(),
+                    size: ControlSize::Small,
+                    variant: ButtonVariant::Ghost,
+                    active: (d.percent - 75.0).abs() < 0.5,
+                    disabled: false,
+                    cmd: AppCommand::UpdateResizePercent(75.0),
+                },
             ))
             .child(pill_btn(
-                k,
-                "rs-150",
-                "150%".into(),
-                ButtonVariant::Ghost,
-                (d.percent - 150.0).abs() < 0.5,
-                false,
-                AppCommand::UpdateResizePercent(150.0),
+                t,
+                PillButtonSpec {
+                    key: "rs-150",
+                    label: "150%".into(),
+                    size: ControlSize::Small,
+                    variant: ButtonVariant::Ghost,
+                    active: (d.percent - 150.0).abs() < 0.5,
+                    disabled: false,
+                    cmd: AppCommand::UpdateResizePercent(150.0),
+                },
             ))
             .child(pill_btn(
-                k,
-                "rs-200",
-                "200%".into(),
-                ButtonVariant::Ghost,
-                (d.percent - 200.0).abs() < 0.5,
-                false,
-                AppCommand::UpdateResizePercent(200.0),
+                t,
+                PillButtonSpec {
+                    key: "rs-200",
+                    label: "200%".into(),
+                    size: ControlSize::Small,
+                    variant: ButtonVariant::Ghost,
+                    active: (d.percent - 200.0).abs() < 0.5,
+                    disabled: false,
+                    cmd: AppCommand::UpdateResizePercent(200.0),
+                },
             ))
-            .child(toolbar_divider(k))
+            .child(toolbar_divider(t))
             .child(pill_btn(
-                k,
-                "rs-commit",
-                loc.translate("action-resize-apply", &[]),
-                ButtonVariant::Submit,
-                false,
-                false,
-                AppCommand::CommitResizeDraft,
+                t,
+                PillButtonSpec {
+                    key: "rs-commit",
+                    label: loc.translate("action-resize-apply", &[]),
+                    size: ControlSize::Small,
+                    variant: ButtonVariant::Submit,
+                    active: false,
+                    disabled: false,
+                    cmd: AppCommand::CommitResizeDraft,
+                },
             ))
             .child(tool_icon_btn(
                 k,
-                "rs-close",
-                &icons::CLOSE,
-                loc.translate("action-dismiss", &[]),
-                Some("Escape"),
-                IconButtonVariant::Ghost,
-                false,
-                false,
-                AppCommand::ToggleResizeDialog,
+                ToolIconSpec {
+                    key: "rs-close",
+                    glyph: &icons::CLOSE,
+                    tooltip: loc.translate("action-dismiss", &[]),
+                    shortcut: Some("Escape"),
+                    size: ControlSize::Small,
+                    variant: IconButtonVariant::Ghost,
+                    active: false,
+                    disabled: false,
+                    cmd: AppCommand::ToggleResizeDialog,
+                },
             ));
 
         row()
+            .key("rv-resize-bar-wrap")
             .w_full()
-            .py(6.0)
+            .px(12.0)
+            .py(8.0)
             .justify_center()
+            .fill(t.panel)
+            .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_muted)
             .child(apply_shadows(inner, &k.elevation.floating))
     }
 
-    fn build_viewer_body(state: &RuneShellState, k: &Kit, vp_size: [f32; 2], dpi_scale: f32) -> El {
+    fn build_viewer_body(
+        state: &RuneShellState,
+        t: &StudioTheme,
+        show_chrome: bool,
+        vp_size: [f32; 2],
+        dpi_scale: f32,
+    ) -> El {
         let ctrl = &state.controller;
         let loc = ctrl.localizer();
+        let k = &t.kit;
         let has_media = ctrl.state.active_media.is_some();
+
+        let vp_cursor = if ctrl.state.is_crop_mode {
+            Cursor::Crosshair
+        } else if state.is_panning {
+            Cursor::Grabbing
+        } else if has_media {
+            Cursor::Grab
+        } else {
+            Cursor::Default
+        };
 
         let mut viewport = el()
             .key("rv-viewport")
@@ -1868,23 +2322,15 @@ pub mod native {
             .grow(1.0)
             .min_w(0.0)
             .min_h(0.0)
-            .clip_rounded(0.0);
+            .clip_rounded(0.0)
+            .cursor(vp_cursor);
 
+        // Strictly neutral photo viewport backdrops (linear-accurate sRGB decoding).
         viewport = match ctrl.state.backdrop {
-            BackdropMode::Dark => viewport.fill(Color {
-                r: 26.0 / 255.0,
-                g: 26.0 / 255.0,
-                b: 28.0 / 255.0,
-                a: 1.0,
-            }),
-            BackdropMode::Light => viewport.fill(Color {
-                r: 240.0 / 255.0,
-                g: 240.0 / 255.0,
-                b: 242.0 / 255.0,
-                a: 1.0,
-            }),
+            BackdropMode::Dark => viewport.fill(theme::viewport_dark()),
+            BackdropMode::Light => viewport.fill(theme::viewport_light()),
             BackdropMode::Checkerboard => viewport
-                .fill(k.c.bg_deep)
+                .fill(theme::viewport_dark())
                 .pixels_tile(&state.checker_pixels, [24.0, 24.0]),
         };
 
@@ -1892,6 +2338,11 @@ pub mod native {
         let vp_h = vp_size[1].max(1.0);
 
         viewport = viewport
+            .on_double_press(|s: &mut RuneShellState, tx: &mut Tx| {
+                if !s.controller.state.is_crop_mode && s.controller.state.active_media.is_some() {
+                    s.dispatch_cmd(AppCommand::ToggleZoomFitOrActual, tx);
+                }
+            })
             .on_wheel(move |s: &mut RuneShellState, ev: WheelEvent, tx: &mut Tx| {
                 if s.controller.state.active_media.is_none() {
                     return false;
@@ -1939,6 +2390,7 @@ pub mod native {
                 }
                 match d.phase {
                     Phase::Down => {
+                        s.is_panning = true;
                         s.drag_last_delta = [0.0, 0.0];
                         s.drag_start_pan =
                             (s.controller.state.zoom.pan_x, s.controller.state.zoom.pan_y);
@@ -1956,6 +2408,7 @@ pub mod native {
                         );
                     }
                     Phase::Up => {
+                        s.is_panning = false;
                         if d.cancelled() {
                             s.controller.state.zoom.pan_x = s.drag_start_pan.0;
                             s.controller.state.zoom.pan_y = s.drag_start_pan.1;
@@ -2031,83 +2484,149 @@ pub mod native {
                         el().key("rv-crop-overlay")
                             .absolute(cx, cy)
                             .size(cw, ch)
-                            .border(2.0, Color::WHITE),
+                            .border(2.0, t.accent),
                     );
                 }
             }
         } else {
-            let empty_card = col()
-                .key("rv-empty-state")
-                .padding(28.0)
-                .gap(12.0)
+            let emblem = row()
+                .size(72.0, 72.0)
                 .center()
-                .radius(k.radius.lg)
-                .fill(k.c.layer_01)
-                .border(1.0, k.c.border_muted)
-                .child(icon(&icons::IMAGE, 36.0).color(k.c.icon_muted))
+                .radius(18.0)
+                .fill(t.accent.alpha(if t.is_dark { 0.16 } else { 0.12 }))
+                .border(1.0, t.accent.alpha(0.36))
+                .child(icon(&icons::BRAND_MARK, 38.0).color(t.accent_text));
+
+            let empty_actions = row()
+                .gap(12.0)
+                .pt(8.0)
+                .items_center()
                 .child(
-                    text(loc.translate("footer-empty", &[]))
-                        .font(k.ty.ui_medium)
-                        .color(k.c.text_base),
+                    Button::new(loc.translate("action-paste", &[]))
+                        .icon(&icons::CLIPBOARD)
+                        .control_size(ControlSize::Large)
+                        .variant(ButtonVariant::Submit)
+                        .on_press(|s: &mut RuneShellState, tx: &mut Tx| {
+                            s.dispatch_cmd(AppCommand::PasteFromClipboard, tx);
+                        })
+                        .build(k)
+                        .key("empty-paste")
+                        .keyboard_focus_only(),
                 )
                 .child(
-                    text(loc.translate("empty-drop-hint", &[]))
-                        .font(k.ty.small)
-                        .color(k.c.text_muted),
+                    Button::new(loc.translate("mode-library", &[]))
+                        .icon(&icons::GRID)
+                        .control_size(ControlSize::Large)
+                        .variant(ButtonVariant::Neutral)
+                        .on_press(|s: &mut RuneShellState, tx: &mut Tx| {
+                            s.dispatch_cmd(AppCommand::SwitchMode(AppMode::Library), tx);
+                        })
+                        .build(k)
+                        .key("empty-library")
+                        .keyboard_focus_only(),
                 );
+
+            let empty_card = apply_shadows(
+                col()
+                    .key("rv-empty-state")
+                    .padding(40.0)
+                    .gap(14.0)
+                    .center()
+                    .radius(16.0)
+                    .fill(t.raised)
+                    .border(1.0, t.border)
+                    .child(emblem)
+                    .child(
+                        text(loc.translate("footer-empty", &[]))
+                            .font(TextStyle::new(20.0 * k.text_scale(), 600.0))
+                            .color(k.c.text_base),
+                    )
+                    .child(
+                        text(loc.translate("empty-drop-hint", &[]))
+                            .font(k.ty.ui)
+                            .color(k.c.text_muted),
+                    )
+                    .child(empty_actions),
+                &k.elevation.raised,
+            );
             viewport = viewport.child(row().w_full().h_full().center().child(empty_card));
         }
 
-        let mut main_row = row().w_full().grow(1.0).min_h(0.0).child(viewport);
-        if ctrl.state.is_inspector_open {
-            main_row = main_row.child(build_inspector_drawer(state, k));
+        let mut viewport_col = col()
+            .key("rv-viewport-col")
+            .w_full()
+            .grow(1.0)
+            .min_w(0.0)
+            .min_h(0.0)
+            .child(viewport);
+        if ctrl.state.video_transport.is_some() {
+            viewport_col = viewport_col.child(build_video_transport_bar(state, t));
         }
-        main_row
+
+        let mut split_row = row()
+            .key("rv-viewer-split")
+            .w_full()
+            .grow(1.0)
+            .min_w(0.0)
+            .min_h(0.0)
+            .child(viewport_col);
+        if ctrl.state.is_inspector_open {
+            split_row = split_row.child(build_inspector_drawer(state, t));
+        }
+
+        let mut right_workspace = col()
+            .key("rv-viewer-workspace")
+            .w_full()
+            .grow(1.0)
+            .min_w(0.0)
+            .min_h(0.0);
+        if ctrl.state.is_crop_mode {
+            right_workspace = right_workspace.child(build_crop_bar(state, t));
+        }
+        if ctrl.state.is_resize_dialog_open {
+            right_workspace = right_workspace.child(build_resize_bar(state, t));
+        }
+        right_workspace = right_workspace.child(split_row);
+
+        let mut main_row = row().key("rv-viewer-body").w_full().grow(1.0).min_h(0.0);
+        if show_chrome {
+            main_row = main_row.child(build_edit_rail(state, t));
+        }
+        main_row.child(right_workspace)
     }
 
-    fn build_inspector_drawer(state: &RuneShellState, k: &Kit) -> El {
+    fn build_inspector_drawer(state: &RuneShellState, t: &StudioTheme) -> El {
         let ctrl = &state.controller;
         let loc = ctrl.localizer();
+        let k = &t.kit;
 
         let header = row()
             .w_full()
             .items_center()
             .justify_between()
-            .pb(8.0)
-            .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_muted)
+            .pb(10.0)
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
             .child(
                 text(loc.translate("inspector-title", &[]))
-                    .font(k.ty.ui_medium)
+                    .font(TextStyle::new(16.0 * k.text_scale(), 600.0))
                     .color(k.c.text_base),
             )
             .child(tool_icon_btn(
                 k,
-                "inspector-close",
-                &icons::CLOSE,
-                loc.translate("action-dismiss", &[]),
-                None,
-                IconButtonVariant::Ghost,
-                false,
-                false,
-                AppCommand::ToggleInspector,
+                ToolIconSpec {
+                    key: "inspector-close",
+                    glyph: &icons::CLOSE,
+                    tooltip: loc.translate("action-dismiss", &[]),
+                    shortcut: None,
+                    size: ControlSize::Small,
+                    variant: IconButtonVariant::Ghost,
+                    active: false,
+                    disabled: false,
+                    cmd: AppCommand::ToggleInspector,
+                },
             ));
 
-        let mut drawer = col()
-            .key("rv-inspector")
-            .w(296.0)
-            .h_full()
-            .padding(12.0)
-            .gap(12.0)
-            .fill(k.c.layer_01)
-            .border_sides([0.0, 0.0, 0.0, 1.0], k.c.border_muted)
-            .child(header);
-
-        let mut content = col()
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .gap(12.0)
-            .scroll(ScrollSpec::default());
+        let mut content = col().w_full().gap(14.0);
 
         if let Some(hist) = &ctrl.state.active_histogram {
             let mut luma_64 = [0u64; 64];
@@ -2132,61 +2651,47 @@ pub mod native {
 
             let mut bars = row()
                 .w_full()
-                .h(92.0)
+                .h(96.0)
                 .px(6.0)
                 .pt(8.0)
                 .pb(4.0)
                 .gap(1.0)
                 .items_end()
                 .radius(k.radius.sm)
-                .fill(k.c.bg_deep)
+                .fill(t.canvas)
                 .border(1.0, k.c.border_muted);
 
+            let c_red = theme::hist_red();
+            let c_green = theme::hist_green();
+            let c_blue = theme::hist_blue();
+            let c_luma = k.c.text_muted.alpha(0.75);
+
             for bucket in 0..64 {
-                let h_l = ((luma_64[bucket] as f32 / peak_count as f32) * 78.0).clamp(1.0, 78.0);
+                let h_l = ((luma_64[bucket] as f32 / peak_count as f32) * 80.0).clamp(1.0, 80.0);
                 let r_dom = r_64[bucket] >= g_64[bucket] && r_64[bucket] >= b_64[bucket];
                 let g_dom = g_64[bucket] > r_64[bucket] && g_64[bucket] >= b_64[bucket];
                 let bar_color = if r_dom && r_64[bucket] > luma_64[bucket] {
-                    Color {
-                        r: 0.90,
-                        g: 0.36,
-                        b: 0.36,
-                        a: 0.72,
-                    }
+                    c_red
                 } else if g_dom && g_64[bucket] > luma_64[bucket] {
-                    Color {
-                        r: 0.34,
-                        g: 0.78,
-                        b: 0.45,
-                        a: 0.72,
-                    }
+                    c_green
                 } else if b_64[bucket] > luma_64[bucket] {
-                    Color {
-                        r: 0.38,
-                        g: 0.58,
-                        b: 0.95,
-                        a: 0.72,
-                    }
+                    c_blue
                 } else {
-                    k.c.text_muted.alpha(0.75)
+                    c_luma
                 };
                 bars = bars.child(el().grow(1.0).h(h_l).radius(1.0).fill(bar_color));
             }
 
-            let hist_card = col()
+            let hist_body = col()
                 .w_full()
-                .padding(10.0)
-                .gap(6.0)
-                .radius(k.radius.md)
-                .fill(k.c.layer_02)
-                .border(1.0, k.c.border_muted)
+                .gap(8.0)
                 .child(
                     text(loc.translate(
                         "inspector-histogram",
                         &[("luma", format!("{:.1}", hist.mean_luma()))],
                     ))
-                    .font(k.ty.small_medium)
-                    .color(k.c.text_base),
+                    .font(k.ty.small)
+                    .color(k.c.text_muted),
                 )
                 .child(bars)
                 .child(
@@ -2204,17 +2709,16 @@ pub mod native {
                                 .color(k.c.text_muted),
                         ),
                 );
-            content = content.child(hist_card);
+            content = content.child(t.section_card(
+                &loc.translate("inspector-section-histogram", &[]),
+                hist_body,
+            ));
         }
 
         if let Some(meta) = ctrl.state.active_media.as_ref().and_then(|m| m.metadata()) {
-            let mut file_card = col()
+            let mut file_body = col()
                 .w_full()
-                .padding(10.0)
-                .gap(6.0)
-                .radius(k.radius.md)
-                .fill(k.c.layer_02)
-                .border(1.0, k.c.border_muted)
+                .gap(8.0)
                 .child(kv_row(k, "Format", meta.format.display_name().to_string()))
                 .child(kv_row(
                     k,
@@ -2233,9 +2737,10 @@ pub mod native {
                     color_space_label(meta.color_space).to_string(),
                 ));
             if let Some((dt, _)) = meta.display_date() {
-                file_card = file_card.child(kv_row(k, "Date", dt.to_string()));
+                file_body = file_body.child(kv_row(k, "Date", dt.to_string()));
             }
-            content = content.child(file_card);
+            content = content
+                .child(t.section_card(&loc.translate("inspector-section-file", &[]), file_body));
 
             let exif = &meta.exif;
             let exif_fields: [(&str, Option<&String>); 7] = [
@@ -2252,22 +2757,35 @@ pub mod native {
                 .filter_map(|(label, v)| v.map(|s| (label, s.clone())))
                 .collect();
             if !present.is_empty() {
-                let mut exif_card = col()
-                    .w_full()
-                    .padding(10.0)
-                    .gap(6.0)
-                    .radius(k.radius.md)
-                    .fill(k.c.layer_02)
-                    .border(1.0, k.c.border_muted);
+                let mut exif_body = col().w_full().gap(8.0);
                 for (label, val) in present {
-                    exif_card = exif_card.child(kv_row(k, label, val));
+                    exif_body = exif_body.child(kv_row(k, label, val));
                 }
-                content = content.child(exif_card);
+                content = content.child(
+                    t.section_card(&loc.translate("inspector-section-exif", &[]), exif_body),
+                );
             }
         }
 
-        drawer = drawer.child(content);
-        drawer
+        let scroll_pane = col()
+            .key("rv-inspector-scroll")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec::default())
+            .child(content)
+            .scroll_bar_styled(t.scrollbar_style());
+
+        col()
+            .key("rv-inspector")
+            .w(332.0)
+            .h_full()
+            .padding(14.0)
+            .gap(12.0)
+            .fill(t.panel)
+            .border_sides([0.0, 0.0, 0.0, 1.0], t.border)
+            .child(header)
+            .child(scroll_pane)
     }
 
     fn kv_row(k: &Kit, label: &str, value: String) -> El {
@@ -2280,9 +2798,10 @@ pub mod native {
             .child(text(value).font(k.ty.mono).color(k.c.text_base).truncate())
     }
 
-    fn build_video_transport_bar(state: &RuneShellState, k: &Kit) -> El {
+    fn build_video_transport_bar(state: &RuneShellState, t: &StudioTheme) -> El {
         let ctrl = &state.controller;
         let loc = ctrl.localizer();
+        let k = &t.kit;
         let Some(vid) = &ctrl.state.video_transport else {
             return el();
         };
@@ -2314,8 +2833,10 @@ pub mod native {
         let scrub_bar = el()
             .key("vid-scrub")
             .grow(1.0)
-            .h(14.0)
+            .min_w(60.0)
+            .h(18.0)
             .items_center()
+            .cursor(Cursor::Pointer)
             .on_drag(move |s: &mut RuneShellState, d: &mut Drag, tx: &mut Tx| {
                 if !d.cancelled() {
                     let frac = (d.x / d.w.max(1.0)).clamp(0.0, 1.0);
@@ -2324,55 +2845,70 @@ pub mod native {
                 }
             })
             .child(
-                el().w_full().h(5.0).radius(2.5).fill(k.c.layer_03).child(
-                    el().pin_frac(Some(0.0), Some(0.0), Some(1.0 - progress), Some(0.0))
-                        .radius(2.5)
-                        .fill(k.c.bg_accent),
-                ),
+                el().w_full()
+                    .h(6.0)
+                    .radius(3.0)
+                    .fill(t.canvas)
+                    .border(1.0, k.c.border_muted)
+                    .child(
+                        el().pin_frac(Some(0.0), Some(0.0), Some(1.0 - progress), Some(0.0))
+                            .radius(3.0)
+                            .fill(t.accent),
+                    ),
             );
 
         let bar = row()
             .key("rv-video-bar")
-            .w(680.0)
+            .w_full()
+            .max_w(680.0)
             .px(12.0)
-            .py(6.0)
-            .gap(8.0)
+            .py(7.0)
+            .gap(6.0)
             .items_center()
             .radius(k.radius.lg)
-            .fill(k.c.layer_02)
-            .border(1.0, k.c.border_base)
+            .fill(t.raised)
+            .border(1.0, t.border)
             .child(tool_icon_btn(
                 k,
-                "vid-play",
-                play_icon,
-                play_tip,
-                Some("Space"),
-                IconButtonVariant::Ghost,
-                false,
-                false,
-                AppCommand::VideoTogglePlay,
+                ToolIconSpec {
+                    key: "vid-play",
+                    glyph: play_icon,
+                    tooltip: play_tip,
+                    shortcut: Some("Space"),
+                    size: ControlSize::Regular,
+                    variant: IconButtonVariant::Submit,
+                    active: false,
+                    disabled: false,
+                    cmd: AppCommand::VideoTogglePlay,
+                },
             ))
             .child(tool_icon_btn(
                 k,
-                "vid-back",
-                &icons::SKIP_BACK,
-                "-1f".into(),
-                None,
-                IconButtonVariant::Ghost,
-                false,
-                false,
-                AppCommand::VideoStepBackward,
+                ToolIconSpec {
+                    key: "vid-back",
+                    glyph: &icons::SKIP_BACK,
+                    tooltip: "-1f".into(),
+                    shortcut: None,
+                    size: ControlSize::Small,
+                    variant: IconButtonVariant::Ghost,
+                    active: false,
+                    disabled: false,
+                    cmd: AppCommand::VideoStepBackward,
+                },
             ))
             .child(tool_icon_btn(
                 k,
-                "vid-fwd",
-                &icons::SKIP_FORWARD,
-                "+1f".into(),
-                None,
-                IconButtonVariant::Ghost,
-                false,
-                false,
-                AppCommand::VideoStepForward,
+                ToolIconSpec {
+                    key: "vid-fwd",
+                    glyph: &icons::SKIP_FORWARD,
+                    tooltip: "+1f".into(),
+                    shortcut: None,
+                    size: ControlSize::Small,
+                    variant: IconButtonVariant::Ghost,
+                    active: false,
+                    disabled: false,
+                    cmd: AppCommand::VideoStepForward,
+                },
             ))
             .child(scrub_bar)
             .child(
@@ -2385,45 +2921,87 @@ pub mod native {
                 .color(k.c.text_muted),
             )
             .child(pill_btn(
-                k,
-                "vid-speed",
-                format!("{:.1}×", vid.speed.multiplier()),
-                ButtonVariant::Ghost,
-                false,
-                false,
-                AppCommand::VideoSetSpeed(next_speed),
+                t,
+                PillButtonSpec {
+                    key: "vid-speed",
+                    label: format!("{:.1}×", vid.speed.multiplier()),
+                    size: ControlSize::Small,
+                    variant: ButtonVariant::Ghost,
+                    active: false,
+                    disabled: false,
+                    cmd: AppCommand::VideoSetSpeed(next_speed),
+                },
             ))
             .child(tool_icon_btn(
                 k,
-                "vid-mute",
-                mute_icon,
-                mute_tip,
-                None,
-                IconButtonVariant::Ghost,
-                vid.muted,
-                false,
-                AppCommand::VideoToggleMute,
+                ToolIconSpec {
+                    key: "vid-mute",
+                    glyph: mute_icon,
+                    tooltip: mute_tip,
+                    shortcut: None,
+                    size: ControlSize::Small,
+                    variant: IconButtonVariant::Ghost,
+                    active: vid.muted,
+                    disabled: false,
+                    cmd: AppCommand::VideoToggleMute,
+                },
             ));
 
         row()
+            .key("rv-video-bar-wrap")
             .w_full()
+            .px(16.0)
             .py(8.0)
             .justify_center()
+            .fill(t.panel)
+            .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_muted)
             .child(apply_shadows(bar, &k.elevation.floating))
     }
 
-    fn build_library_body(state: &RuneShellState, k: &Kit) -> El {
+    fn folder_row(
+        k: &Kit,
+        key: String,
+        glyph: &'static Icon,
+        label: String,
+        target: PathBuf,
+    ) -> El {
+        row()
+            .key(key)
+            .w_full()
+            .px(10.0)
+            .py(7.0)
+            .gap(8.0)
+            .items_center()
+            .radius(k.radius.sm)
+            .hover(k.c.hover)
+            .press_fill(k.c.pressed)
+            .role("button")
+            .label(label.clone())
+            .focusable(true)
+            .focus_ring(2.0, -2.0, k.c.border_focus)
+            .keyboard_focus_only()
+            .on_press(move |s: &mut RuneShellState, tx: &mut Tx| {
+                s.dispatch_cmd(AppCommand::LibraryOpenFolder(target.clone()), tx);
+            })
+            .child(icon(glyph, 20.0).color(k.c.icon_muted))
+            .child(
+                text(label)
+                    .font(k.ty.ui)
+                    .color(k.c.text_base)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate(),
+            )
+    }
+
+    fn build_library_body(state: &RuneShellState, t: &StudioTheme) -> El {
         let ctrl = &state.controller;
         let loc = ctrl.localizer();
+        let k = &t.kit;
         let lib = &ctrl.state.library;
 
         // Left folder sidebar
-        let mut sidebar_list = col()
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .gap(4.0)
-            .scroll(ScrollSpec::default());
+        let mut folder_items = col().w_full().gap(2.0);
 
         if let Some(parent) = lib
             .current_folder
@@ -2432,37 +3010,33 @@ pub mod native {
             .filter(|p| !p.as_os_str().is_empty())
             .map(std::path::Path::to_path_buf)
         {
-            sidebar_list = sidebar_list.child(
-                Button::new(loc.translate("library-parent-folder", &[]))
-                    .icon(&icons::FOLDER_UP)
-                    .control_size(ControlSize::Small)
-                    .variant(ButtonVariant::Ghost)
-                    .on_press(move |s: &mut RuneShellState, tx: &mut Tx| {
-                        s.dispatch_cmd(AppCommand::LibraryOpenFolder(parent.clone()), tx);
-                    })
-                    .build(k)
-                    .key("lib-parent")
-                    .w_full()
-                    .keyboard_focus_only(),
-            );
+            folder_items = folder_items.child(folder_row(
+                k,
+                "lib-parent".into(),
+                &icons::FOLDER_UP,
+                loc.translate("library-parent-folder", &[]),
+                parent,
+            ));
         }
 
         for (idx, folder) in lib.subfolders.iter().enumerate() {
-            let folder_path = folder.path.clone();
-            sidebar_list = sidebar_list.child(
-                Button::new(folder.name.clone())
-                    .icon(&icons::FOLDER)
-                    .control_size(ControlSize::Small)
-                    .variant(ButtonVariant::Ghost)
-                    .on_press(move |s: &mut RuneShellState, tx: &mut Tx| {
-                        s.dispatch_cmd(AppCommand::LibraryOpenFolder(folder_path.clone()), tx);
-                    })
-                    .build(k)
-                    .key(format!("lib-sub-{idx}"))
-                    .w_full()
-                    .keyboard_focus_only(),
-            );
+            folder_items = folder_items.child(folder_row(
+                k,
+                format!("lib-sub-{idx}"),
+                &icons::FOLDER,
+                folder.name.clone(),
+                folder.path.clone(),
+            ));
         }
+
+        let sidebar_scroll = col()
+            .key("rv-lib-sidebar-scroll")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec::default())
+            .child(folder_items)
+            .scroll_bar_styled(t.scrollbar_style());
 
         let current_folder_label = lib
             .current_folder
@@ -2471,19 +3045,26 @@ pub mod native {
             .unwrap_or_else(|| loc.translate("mode-library", &[]));
 
         let sidebar = col()
-            .w(220.0)
+            .key("rv-lib-sidebar")
+            .w(260.0)
             .h_full()
-            .padding(10.0)
-            .gap(8.0)
-            .fill(k.c.layer_01)
-            .border_sides([0.0, 1.0, 0.0, 0.0], k.c.border_muted)
+            .padding(14.0)
+            .gap(10.0)
+            .fill(t.panel)
+            .border_sides([0.0, 1.0, 0.0, 0.0], t.border)
             .child(
-                text(current_folder_label)
-                    .font(k.ty.small_medium)
-                    .color(k.c.text_muted)
-                    .truncate(),
+                text(loc.translate("library-folders", &[]).to_uppercase())
+                    .font(t.section_heading_style())
+                    .color(k.c.text_muted),
             )
-            .child(sidebar_list);
+            .child(
+                text(current_folder_label.clone())
+                    .font(k.ty.small)
+                    .color(k.c.text_faint)
+                    .truncate()
+                    .help(current_folder_label),
+            )
+            .child(sidebar_scroll);
 
         // Right filter bar + responsive thumbnail grid
         let filtered = lib.filtered_entries();
@@ -2493,64 +3074,94 @@ pub mod native {
             &icons::STAR
         };
 
+        let mut fav_filter_btn = Button::new(loc.translate("library-filter-favorites", &[]))
+            .icon(fav_icon)
+            .control_size(ControlSize::Small)
+            .variant(ButtonVariant::Ghost)
+            .on_press(|s: &mut RuneShellState, tx: &mut Tx| {
+                s.dispatch_cmd(AppCommand::LibraryToggleFavoritesOnly, tx);
+            });
+        if lib.favorites_only {
+            let skin = t.active_pill_skin();
+            fav_filter_btn = fav_filter_btn.pressed(true).skin_with(move |_| skin);
+        }
+
+        let item_count = loc.translate(
+            "library-item-count",
+            &[("count", filtered.len().to_string())],
+        );
+
         let filter_bar = row()
+            .key("rv-filter-bar")
             .w_full()
-            .px(12.0)
+            .min_h(52.0)
+            .px(16.0)
             .py(8.0)
             .gap(6.0)
             .items_center()
             .justify_between()
-            .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_muted)
+            .fill(t.raised)
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
             .child(
                 row()
                     .items_center()
                     .gap(6.0)
                     .child(
-                        Button::new(loc.translate("library-filter-favorites", &[]))
-                            .icon(fav_icon)
-                            .control_size(ControlSize::Small)
-                            .variant(ButtonVariant::Ghost)
-                            .pressed(lib.favorites_only)
-                            .on_press(|s: &mut RuneShellState, tx: &mut Tx| {
-                                s.dispatch_cmd(AppCommand::LibraryToggleFavoritesOnly, tx);
-                            })
+                        fav_filter_btn
                             .build(k)
                             .key("lib-fav-only")
                             .keyboard_focus_only(),
                     )
-                    .child(toolbar_divider(k))
+                    .child(toolbar_divider(t))
                     .child(pill_btn(
-                        k,
-                        "lib-sort-name",
-                        loc.translate("sort-name", &[]),
-                        ButtonVariant::Ghost,
-                        lib.sort_by == LibrarySortBy::NameNatural,
-                        false,
-                        AppCommand::LibrarySetSort(LibrarySortBy::NameNatural),
+                        t,
+                        PillButtonSpec {
+                            key: "lib-sort-name",
+                            label: loc.translate("sort-name", &[]),
+                            size: ControlSize::Small,
+                            variant: ButtonVariant::Ghost,
+                            active: lib.sort_by == LibrarySortBy::NameNatural,
+                            disabled: false,
+                            cmd: AppCommand::LibrarySetSort(LibrarySortBy::NameNatural),
+                        },
                     ))
                     .child(pill_btn(
-                        k,
-                        "lib-sort-size",
-                        loc.translate("sort-size", &[]),
-                        ButtonVariant::Ghost,
-                        lib.sort_by == LibrarySortBy::FileSizeDesc,
-                        false,
-                        AppCommand::LibrarySetSort(LibrarySortBy::FileSizeDesc),
+                        t,
+                        PillButtonSpec {
+                            key: "lib-sort-size",
+                            label: loc.translate("sort-size", &[]),
+                            size: ControlSize::Small,
+                            variant: ButtonVariant::Ghost,
+                            active: lib.sort_by == LibrarySortBy::FileSizeDesc,
+                            disabled: false,
+                            cmd: AppCommand::LibrarySetSort(LibrarySortBy::FileSizeDesc),
+                        },
                     ))
                     .child(pill_btn(
-                        k,
-                        "lib-sort-mod",
-                        loc.translate("sort-modified", &[]),
-                        ButtonVariant::Ghost,
-                        lib.sort_by == LibrarySortBy::ModifiedDesc,
-                        false,
-                        AppCommand::LibrarySetSort(LibrarySortBy::ModifiedDesc),
+                        t,
+                        PillButtonSpec {
+                            key: "lib-sort-mod",
+                            label: loc.translate("sort-modified", &[]),
+                            size: ControlSize::Small,
+                            variant: ButtonVariant::Ghost,
+                            active: lib.sort_by == LibrarySortBy::ModifiedDesc,
+                            disabled: false,
+                            cmd: AppCommand::LibrarySetSort(LibrarySortBy::ModifiedDesc),
+                        },
                     )),
             )
             .child(
-                text(format!("{} items", filtered.len()))
-                    .font(k.ty.small)
-                    .color(k.c.text_muted),
+                row()
+                    .px(10.0)
+                    .py(3.0)
+                    .radius(999.0)
+                    .fill(t.canvas)
+                    .border(1.0, k.c.border_muted)
+                    .child(
+                        text(item_count)
+                            .font(k.ty.small_medium)
+                            .color(k.c.text_muted),
+                    ),
             );
 
         let grid_pane = if filtered.is_empty() {
@@ -2559,8 +3170,9 @@ pub mod native {
                 .grow(1.0)
                 .min_h(0.0)
                 .center()
-                .gap(8.0)
-                .child(icon(&icons::IMAGE, 32.0).color(k.c.icon_muted))
+                .gap(10.0)
+                .fill(t.canvas)
+                .child(icon(&icons::IMAGE, 40.0).color(k.c.icon_muted))
                 .child(
                     text(loc.translate("library-empty", &[]))
                         .font(k.ty.ui)
@@ -2569,31 +3181,31 @@ pub mod native {
         } else {
             let mut grid_box = el()
                 .w_full()
-                .padding(12.0)
-                .auto_fill_columns(176.0)
-                .gap(12.0);
+                .padding(16.0)
+                .auto_fill_columns(200.0)
+                .gap(14.0);
             for (idx, entry) in filtered.into_iter().take(MAX_QUEUED_THUMBS).enumerate() {
                 let open_path = entry.path.clone();
                 let thumb_box = match state.thumb_pixels.get(&entry.path) {
                     Some(px) => el()
                         .w_full()
-                        .h(124.0)
+                        .h(144.0)
                         .radius(k.radius.sm)
-                        .fill(k.c.bg_deep)
+                        .fill(t.canvas)
                         .pixels_fit(px, rune::SurfaceFit::Fit),
                     None => row()
                         .w_full()
-                        .h(124.0)
+                        .h(144.0)
                         .center()
                         .radius(k.radius.sm)
-                        .fill(k.c.bg_deep)
-                        .child(icon(&icons::IMAGE, 24.0).color(k.c.icon_faint)),
+                        .fill(t.canvas)
+                        .child(icon(&icons::IMAGE, 32.0).color(k.c.icon_faint)),
                 };
                 let mut meta_row = row()
                     .w_full()
                     .items_center()
                     .justify_between()
-                    .gap(4.0)
+                    .gap(6.0)
                     .child(
                         text(entry.file_name.clone())
                             .font(k.ty.small_medium)
@@ -2603,15 +3215,22 @@ pub mod native {
                     );
                 if entry.is_favorite {
                     meta_row =
-                        meta_row.child(icon(&icons::STAR_FILLED, 12.0).color(k.c.warning.icon));
+                        meta_row.child(icon(&icons::STAR_FILLED, 15.0).color(k.c.warning.icon));
                 }
                 let card = col()
                     .key(format!("lib-card-{idx}"))
-                    .padding(8.0)
-                    .gap(6.0)
-                    .radius(k.radius.md)
-                    .fill(k.c.layer_01)
-                    .border(1.0, k.c.border_muted)
+                    .padding(10.0)
+                    .gap(8.0)
+                    .radius(k.radius.lg)
+                    .fill(t.raised)
+                    .border(1.0, t.border)
+                    .hover(k.c.hover)
+                    .hover_border(t.accent.alpha(0.65))
+                    .press_fill(k.c.pressed)
+                    .role("button")
+                    .label(entry.file_name.clone())
+                    .focusable(true)
+                    .focus_ring(2.0, -2.0, k.c.border_focus)
                     .on_press(move |s: &mut RuneShellState, tx: &mut Tx| {
                         s.dispatch_cmd(AppCommand::OpenPath(open_path.clone()), tx);
                     })
@@ -2630,11 +3249,14 @@ pub mod native {
                 grid_box = grid_box.child(card);
             }
             col()
+                .key("rv-lib-grid-scroll")
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
+                .fill(t.canvas)
                 .scroll(ScrollSpec::default())
                 .child(grid_box)
+                .scroll_bar_styled(t.scrollbar_style())
         };
 
         let right_pane = col()
@@ -2660,19 +3282,21 @@ pub mod native {
             .color(k.c.text_muted)
     }
 
-    fn build_status_bar(state: &RuneShellState, k: &Kit) -> El {
+    fn build_status_bar(state: &RuneShellState, t: &StudioTheme) -> El {
         let ctrl = &state.controller;
         let loc = ctrl.localizer();
+        let k = &t.kit;
 
         let mut bar = row()
             .key("rv-status-bar")
             .w_full()
-            .h(28.0)
-            .px(12.0)
-            .gap(12.0)
+            .min_h(36.0)
+            .px(16.0)
+            .py(7.0)
+            .gap(14.0)
             .items_center()
-            .fill(k.c.layer_01)
-            .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_muted);
+            .fill(t.raised)
+            .border_sides([1.0, 0.0, 0.0, 0.0], t.border);
 
         if let Some(meta) = ctrl.state.active_media.as_ref().and_then(|m| m.metadata()) {
             let orig_dims = loc.format_dimensions(meta.width, meta.height);
@@ -2701,15 +3325,15 @@ pub mod native {
                 .child(status_chip(k, dims_str, true))
                 .child(
                     row()
-                        .px(6.0)
-                        .py(1.0)
+                        .px(7.0)
+                        .py(2.0)
                         .radius(k.radius.xs)
-                        .fill(k.c.layer_02)
-                        .border(1.0, k.c.border_muted)
+                        .fill(t.accent.alpha(if t.is_dark { 0.16 } else { 0.12 }))
+                        .border(1.0, t.accent.alpha(0.36))
                         .child(
                             text(meta.format.display_name())
                                 .font(k.ty.small_medium)
-                                .color(k.c.text_base),
+                                .color(t.accent_text),
                         ),
                 );
             if let Some((dt, is_exif)) = meta.display_date() {
@@ -2718,11 +3342,12 @@ pub mod native {
                 } else {
                     "footer-date-modified"
                 };
-                bar = bar.child(status_chip(
-                    k,
-                    loc.translate(key, &[("date", dt.to_string())]),
-                    false,
-                ));
+                bar = bar.child(
+                    status_chip(k, loc.translate(key, &[("date", dt.to_string())]), false)
+                        .min_w(0.0)
+                        .shrink()
+                        .truncate(),
+                );
             }
             bar = bar.child(spacer());
             if let Some(idx) = ctrl.state.directory_index {
@@ -2822,7 +3447,7 @@ pub mod native {
                 Arc::clone(&codecs),
                 Box::new(FsDirectoryNavigator::new()),
                 Arc::clone(&repo) as Arc<dyn FavoritesRepository>,
-                shell as Arc<dyn PlatformShell>,
+                Arc::clone(&shell) as Arc<dyn PlatformShell>,
                 localizer,
                 Box::new(renderer),
                 None,
@@ -2872,6 +3497,27 @@ pub mod native {
             rt.click("settings-wrap");
             rt.frame(0.3);
             assert!(!rt.state.controller.state.config.wrap_navigation);
+
+            // File associations button registers all supported image extensions via PlatformShell
+            assert!(rt.presented("btn-settings-associations").is_some());
+            assert!(rt.presented("settings-associations-status").is_none());
+            rt.click("btn-settings-associations");
+            rt.frame(0.35);
+            let expected_exts = rv_domain::ImageFormatKind::supported_image_extensions();
+            let expected_call = format!("register_image_associations:{}", expected_exts.join(","));
+            assert!(
+                shell.recorded_calls().contains(&expected_call),
+                "expected {expected_call} in {:?}",
+                shell.recorded_calls()
+            );
+            assert!(rt
+                .state
+                .controller
+                .state
+                .last_notice
+                .as_ref()
+                .is_some_and(|n| !n.is_error && n.message_key == "notice-associations-registered"));
+            assert!(rt.presented("settings-associations-status").is_some());
 
             // Escape dismisses the settings modal and exit transition unmounts it
             rt.key(KeyEvent {
@@ -2943,6 +3589,165 @@ pub mod native {
 
             // Clean window accepts close request immediately
             assert_eq!(rt.request_close(), CloseResponse::Close);
+        }
+
+        #[test]
+        fn headless_studio_layout_fits_min_size_across_locales_and_reacts_to_os_accent() {
+            let dir = tempdir().unwrap();
+            let codecs = Arc::new(CodecRegistry::with_defaults());
+            let p1 = dir.path().join("studio_sample.png");
+            write_png(&codecs, &p1, 64, 48, [120, 180, 240, 255]);
+
+            for locale in ["en-US", "fr-FR", "de-DE"] {
+                let repo = Arc::new(SqliteFavoritesRepo::open_in_memory().unwrap());
+                let shell = Arc::new(MockPlatformShell::new(true));
+                let localizer = Box::new(FluentLocalizer::new(Some(locale)).unwrap());
+                let (renderer, shared_frame) = RunePixelsRenderer::new();
+
+                let mut ctrl = SessionController::new(
+                    AppConfig::default(),
+                    Arc::clone(&codecs),
+                    Box::new(FsDirectoryNavigator::new()),
+                    Arc::clone(&repo) as Arc<dyn FavoritesRepository>,
+                    shell as Arc<dyn PlatformShell>,
+                    localizer,
+                    Box::new(renderer),
+                    None,
+                );
+                ctrl.dispatch(AppCommand::OpenPath(p1.clone()));
+
+                let app = build_app(
+                    ctrl,
+                    shared_frame,
+                    Arc::clone(&codecs),
+                    repo as Arc<dyn ThumbnailCache>,
+                );
+                let mut rt = app.headless_runtime((1020.0, 620.0), Env::new(true, 1.0));
+                rt.frame(0.0);
+
+                // Integrated titlebar & Studio Split layout mounted cleanly at minimum size
+                let titlebar = rt
+                    .presented("rv-titlebar")
+                    .expect("rv-titlebar should be mounted")
+                    .0;
+                assert!((titlebar[3] - 40.0).abs() <= 1.0);
+
+                let mode_pill = rt.presented("rv-mode-pill").unwrap().0;
+                let center = rt.presented("rv-toolbar-center").unwrap().0;
+                let right = rt.presented("rv-toolbar-right").unwrap().0;
+                assert!(
+                    mode_pill[0] + mode_pill[2] <= center[0] + 0.5,
+                    "locale {locale}: mode pill overlaps center cluster: {mode_pill:?} vs {center:?}"
+                );
+                assert!(
+                    center[0] + center[2] <= right[0] + 0.5,
+                    "locale {locale}: center cluster overlaps right cluster: {center:?} vs {right:?}"
+                );
+                assert!(
+                    right[0] + right[2] <= 1020.5,
+                    "locale {locale}: right cluster clips min width: {right:?}"
+                );
+
+                // Larger icon hit targets verified on toolbar (>= 40 pt) and Edit Rail (>= 42 pt)
+                let save_btn = rt.presented("btn-save-as").unwrap().0;
+                assert!(save_btn[2] >= 39.5 && save_btn[3] >= 39.5);
+
+                let rail = rt
+                    .presented("rv-edit-rail")
+                    .expect("rv-edit-rail should be mounted in Viewer mode")
+                    .0;
+                for key in [
+                    "btn-rot-l",
+                    "btn-rot-r",
+                    "btn-flip-h",
+                    "btn-flip-v",
+                    "btn-crop",
+                    "btn-resize",
+                    "btn-undo",
+                    "btn-redo",
+                    "btn-reset",
+                ] {
+                    let r = rt
+                        .presented(key)
+                        .unwrap_or_else(|| panic!("missing rail button {key} in {locale}"))
+                        .0;
+                    assert!(r[2] >= 41.5 && r[3] >= 41.5, "{key} too small: {r:?}");
+                    assert!(
+                        r[1] >= rail[1] - 0.5 && r[1] + r[3] <= rail[1] + rail[3] + 0.5,
+                        "locale {locale}: {key} ({r:?}) clipped outside rv-edit-rail ({rail:?})"
+                    );
+                }
+
+                // Simultaneous Inspector + Resize bar at 1020×620 must not clip or overlap Edit Rail
+                rt.click("btn-inspector");
+                rt.click("btn-resize");
+                rt.frame(0.1);
+                assert!(rt.presented("rv-inspector").is_some());
+                let resize_bar = rt
+                    .presented("rv-resize-bar")
+                    .expect("rv-resize-bar should mount")
+                    .0;
+                assert!(
+                    resize_bar[0] >= rail[0] + rail[2] - 0.5
+                        && resize_bar[0] + resize_bar[2] <= 1020.5,
+                    "locale {locale}: rv-resize-bar ({resize_bar:?}) overflows min width beside rail ({rail:?})"
+                );
+                rt.click("rs-close");
+                rt.frame(0.15);
+
+                // Switching to Library unmounts Edit Rail; returning to Viewer remounts it
+                rt.click("btn-mode-library");
+                rt.frame(0.2);
+                rt.frame(1.0);
+                assert!(rt.presented("rv-library").is_some());
+                assert!(rt.presented("rv-edit-rail").is_none());
+
+                rt.click("btn-mode-viewer");
+                rt.frame(1.1);
+                rt.frame(1.6);
+                assert!(rt.presented("rv-edit-rail").is_some());
+
+                // Fullscreen hides integrated titlebar immediately; poll auto-hide hides remaining chrome
+                rt.click("btn-fullscreen");
+                rt.frame(1.7);
+                rt.frame(2.2);
+                assert!(rt.presented("rv-titlebar").is_none());
+                assert!(rt.presented("rv-toolbar").is_some());
+                let mut t_secs = 2.2;
+                for _ in 0..14 {
+                    t_secs += 0.25;
+                    rt.frame(t_secs);
+                }
+                assert!(rt.presented("rv-toolbar").is_none());
+                assert!(rt.presented("rv-edit-rail").is_none());
+                assert!(rt.presented("rv-status-bar").is_none());
+                rt.key(KeyEvent {
+                    key: Key::Escape,
+                    mods: Mods::NONE,
+                });
+                t_secs += 0.1;
+                rt.frame(t_secs);
+                assert!(rt.presented("rv-titlebar").is_some());
+
+                // Live OS accent color changes re-render cleanly across Dark and Light themes
+                let violet = Color::srgb(0xAC8CFF);
+                let amber = Color::srgb(0xFFB900);
+                rt.set_system_accent(rune::SystemAccent::new(amber, violet));
+                t_secs += 0.1;
+                rt.frame(t_secs);
+                assert!(rt.presented("rv-toolbar").is_some());
+
+                rt.state
+                    .controller
+                    .dispatch(AppCommand::SetTheme(ThemeMode::Light));
+                rt.set_system_accent(rune::SystemAccent::new(
+                    Color::srgb(0x0078D4),
+                    Color::srgb(0x60CDFF),
+                ));
+                t_secs += 0.1;
+                rt.frame(t_secs);
+                assert!(rt.presented("rv-toolbar").is_some());
+            }
         }
     }
 }

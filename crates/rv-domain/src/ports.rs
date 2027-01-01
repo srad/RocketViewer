@@ -95,6 +95,7 @@ pub trait PlatformShell: Send + Sync {
     fn copy_text_to_clipboard(&self, text: &str) -> DomainResult<()>;
     fn read_image_from_clipboard(&self) -> DomainResult<Option<DecodedImage>>;
     fn pick_save_path(&self, suggested_path: &Path) -> DomainResult<Option<PathBuf>>;
+    fn register_image_file_associations(&self, extensions: &[&str]) -> DomainResult<()>;
     fn system_theme_is_dark(&self) -> bool;
     fn reduced_motion_enabled(&self) -> bool;
 }

@@ -87,7 +87,17 @@ pub enum ImageFormatKind {
     Unknown,
 }
 
+pub const SUPPORTED_IMAGE_EXTENSIONS: &[&str] = &[
+    "png", "apng", "jpg", "jpeg", "jpe", "jfif", "webp", "gif", "bmp", "dib", "tif", "tiff", "tga",
+    "qoi", "ico", "cur", "hdr", "ppm", "pgm", "pbm", "pnm", "svg", "dng", "cr2", "cr3", "nef",
+    "arw", "raf", "orf", "rw2",
+];
+
 impl ImageFormatKind {
+    pub fn supported_image_extensions() -> &'static [&'static str] {
+        SUPPORTED_IMAGE_EXTENSIONS
+    }
+
     pub fn from_extension(ext: &str) -> Self {
         match ext.to_ascii_lowercase().as_str() {
             "png" | "apng" => Self::Png,

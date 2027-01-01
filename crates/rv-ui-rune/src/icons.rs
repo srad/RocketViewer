@@ -1,285 +1,379 @@
-//! Uniform 16x16 stroke SVG icon catalog for RocketViewer's Rune UI shell.
-//! Every icon uses `currentColor` so `rune-kit` automatically tints it across light, dark,
-//! hover, pressed, active, and danger states.
+//! Uniform 24×24 bold duotone SVG icon catalog and brand mark for RocketViewer's Rune UI shell.
+//! Every icon uses `currentColor` (with `fill-opacity="0.16"` strictly on closed shapes) so
+//! `rune-kit` automatically tints both layers across dark, light, hover, active OS-accent,
+//! danger, and disabled states.
 
 use rune::Icon;
+
+// --- Brand ---
+
+pub static BRAND_MARK: Icon = Icon {
+    name: "rv-brand-mark",
+    view: 24.0,
+    body: r#"<path d="M12 2.75C16.25 4.6 18.75 8.65 18.75 13.15L15.4 16.5H8.6L5.25 13.15C5.25 8.65 7.75 4.6 12 2.75Z" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round"/><circle cx="12" cy="10.25" r="2.25" fill="currentColor"/><path d="M8.6 16.5L6.5 19.75L9.85 18.6M15.4 16.5L17.5 19.75L14.15 18.6M12 16.5V21.25" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
 
 // --- Navigation & Mode ---
 
 pub static IMAGE: Icon = Icon {
     name: "rv-image",
-    view: 16.0,
-    body: r#"<rect x="2" y="2.5" width="12" height="11" rx="1.75" stroke="currentColor" stroke-width="1.5"/><circle cx="5.75" cy="6" r="1" fill="currentColor"/><path d="M2.5 11.5L6 8L9 11L11 9L13.5 11.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+    view: 24.0,
+    body: r#"<rect x="3" y="4" width="18" height="16" rx="3" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.85"/><circle cx="8.75" cy="9.25" r="1.5" fill="currentColor"/><path d="M3.75 17L9 11.75L13.25 16L16.25 13L20.25 17" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
 pub static GRID: Icon = Icon {
     name: "rv-grid",
-    view: 16.0,
-    body: r#"<rect x="2" y="2" width="4.75" height="4.75" rx="1" stroke="currentColor" stroke-width="1.5"/><rect x="9.25" y="2" width="4.75" height="4.75" rx="1" stroke="currentColor" stroke-width="1.5"/><rect x="2" y="9.25" width="4.75" height="4.75" rx="1" stroke="currentColor" stroke-width="1.5"/><rect x="9.25" y="9.25" width="4.75" height="4.75" rx="1" stroke="currentColor" stroke-width="1.5"/>"#,
+    view: 24.0,
+    body: r#"<rect x="3.25" y="3.25" width="7.25" height="7.25" rx="2" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.85"/><rect x="13.5" y="3.25" width="7.25" height="7.25" rx="2" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.85"/><rect x="3.25" y="13.5" width="7.25" height="7.25" rx="2" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.85"/><rect x="13.5" y="13.5" width="7.25" height="7.25" rx="2" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.85"/>"#,
 };
 
 pub static FOLDER: Icon = Icon {
     name: "rv-folder",
-    view: 16.0,
-    body: r#"<path d="M2 4C2 3.17 2.67 2.5 3.5 2.5H6.2L7.7 4H12.5C13.33 4 14 4.67 14 5.5V12C14 12.83 13.33 13.5 12.5 13.5H3.5C2.67 13.5 2 12.83 2 12V4Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+    view: 24.0,
+    body: r#"<path d="M3 6.5C3 5.12 4.12 4 5.5 4H9.4L11.4 6.25H18.5C19.88 6.25 21 7.37 21 8.75V17.5C21 18.88 19.88 20 18.5 20H5.5C4.12 20 3 18.88 3 17.5V6.5Z" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
 pub static FOLDER_UP: Icon = Icon {
     name: "rv-folder-up",
-    view: 16.0,
-    body: r#"<path d="M2 4C2 3.17 2.67 2.5 3.5 2.5H6.2L7.7 4H12.5C13.33 4 14 4.67 14 5.5V12C14 12.83 13.33 13.5 12.5 13.5H3.5C2.67 13.5 2 12.83 2 12V4Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 10.75V6.75M6.25 8.5L8 6.75L9.75 8.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+    view: 24.0,
+    body: r#"<path d="M3 6.5C3 5.12 4.12 4 5.5 4H9.4L11.4 6.25H18.5C19.88 6.25 21 7.37 21 8.75V17.5C21 18.88 19.88 20 18.5 20H5.5C4.12 20 3 18.88 3 17.5V6.5Z" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 16.25V10.25M9.25 12.75L12 10L14.75 12.75" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
 // --- Editing ---
 
 pub static ROTATE_CCW: Icon = Icon {
     name: "rv-rotate-ccw",
-    view: 16.0,
-    body: r#"<path d="M3.25 6.5A5.25 5.25 0 1 1 4.1 11.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M2.75 3.25V6.75H6.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+    view: 24.0,
+    body: r#"<path d="M4.5 10A7.75 7.75 0 1 1 6.1 17.25" stroke="currentColor" stroke-width="1.95" stroke-linecap="round"/><path d="M4 5.25V10.25H9" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
 pub static ROTATE_CW: Icon = Icon {
     name: "rv-rotate-cw",
-    view: 16.0,
-    body: r#"<path d="M12.75 6.5A5.25 5.25 0 1 0 11.9 11.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M13.25 3.25V6.75H9.75" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+    view: 24.0,
+    body: r#"<path d="M19.5 10A7.75 7.75 0 1 0 17.9 17.25" stroke="currentColor" stroke-width="1.95" stroke-linecap="round"/><path d="M20 5.25V10.25H15" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
 pub static FLIP_H: Icon = Icon {
     name: "rv-flip-h",
-    view: 16.0,
-    body: r#"<path d="M8 2V14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M5.5 4.25L2.25 11.75H5.5V4.25Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M10.5 4.25L13.75 11.75H10.5V4.25Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>"#,
+    view: 24.0,
+    body: r#"<path d="M12 3.25V20.75" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"/><path d="M8.5 6.25L3.5 17.75H8.5V6.25Z" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round"/><path d="M15.5 6.25L20.5 17.75H15.5V6.25Z" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round"/>"#,
 };
 
 pub static FLIP_V: Icon = Icon {
     name: "rv-flip-v",
-    view: 16.0,
-    body: r#"<path d="M2 8H14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M4.25 5.5L11.75 2.25V5.5H4.25Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M4.25 10.5L11.75 13.75V10.5H4.25Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>"#,
+    view: 24.0,
+    body: r#"<path d="M3.25 12H20.75" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"/><path d="M6.25 8.5L17.75 3.5V8.5H6.25Z" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round"/><path d="M6.25 15.5L17.75 20.5V15.5H6.25Z" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round"/>"#,
 };
 
 pub static CROP: Icon = Icon {
     name: "rv-crop",
-    view: 16.0,
-    body: r#"<path d="M4.5 2V11.5H14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M2 4.5H11.5V14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+    view: 24.0,
+    body: r#"<rect x="7" y="7" width="10" height="10" rx="1" fill="currentColor" fill-opacity="0.16"/><path d="M7 3V15.25C7 16.22 7.78 17 8.75 17H21" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 7H15.25C16.22 7 17 7.78 17 8.75V21" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
 pub static RESIZE: Icon = Icon {
     name: "rv-resize",
-    view: 16.0,
-    body: r#"<path d="M9.5 2.5H13.5V6.5M13.5 2.5L9.25 6.75" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M6.5 13.5H2.5V9.5M2.5 13.5L6.75 9.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+    view: 24.0,
+    body: r#"<rect x="8.25" y="8.25" width="7.5" height="7.5" rx="1.5" fill="currentColor" fill-opacity="0.14"/><path d="M14.5 3.75H20.25V9.5M20.25 3.75L14 10" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/><path d="M9.5 20.25H3.75V14.5M3.75 20.25L10 14" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
 pub static UNDO: Icon = Icon {
     name: "rv-undo",
-    view: 16.0,
-    body: r#"<path d="M5.5 3.5L2.5 6.5L5.5 9.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M2.75 6.5H9.5A3.5 3.5 0 0 1 9.5 13.5H6.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+    view: 24.0,
+    body: r#"<path d="M8.5 5.25L4 9.75L8.5 14.25" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"/><path d="M4.5 9.75H14.25A5 5 0 0 1 14.25 19.75H10" stroke="currentColor" stroke-width="1.95" stroke-linecap="round"/>"#,
 };
 
 pub static REDO: Icon = Icon {
     name: "rv-redo",
-    view: 16.0,
-    body: r#"<path d="M10.5 3.5L13.5 6.5L10.5 9.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M13.25 6.5H6.5A3.5 3.5 0 0 0 6.5 13.5H9.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+    view: 24.0,
+    body: r#"<path d="M15.5 5.25L20 9.75L15.5 14.25" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"/><path d="M19.5 9.75H9.75A5 5 0 0 0 9.75 19.75H14" stroke="currentColor" stroke-width="1.95" stroke-linecap="round"/>"#,
 };
 
 pub static RESET: Icon = Icon {
     name: "rv-reset",
-    view: 16.0,
-    body: r#"<path d="M13.25 8A5.25 5.25 0 1 1 11.7 4.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M12.5 2V5H9.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+    view: 24.0,
+    body: r#"<path d="M19.75 12A7.75 7.75 0 1 1 17.4 6.4" stroke="currentColor" stroke-width="1.95" stroke-linecap="round"/><path d="M18.75 3.25V7.75H14.25" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
 pub static LOCK: Icon = Icon {
     name: "rv-lock",
-    view: 16.0,
-    body: r#"<rect x="3.25" y="7" width="9.5" height="6.75" rx="1.5" stroke="currentColor" stroke-width="1.5"/><path d="M5.5 7V5A2.5 2.5 0 0 1 10.5 5V7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+    view: 24.0,
+    body: r#"<rect x="4.75" y="10.5" width="14.5" height="10" rx="2.5" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.85"/><path d="M8.25 10.5V7.5A3.75 3.75 0 0 1 15.75 7.5V10.5" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"/><circle cx="12" cy="15.5" r="1.25" fill="currentColor"/>"#,
 };
 
 pub static UNLOCK: Icon = Icon {
     name: "rv-unlock",
-    view: 16.0,
-    body: r#"<rect x="3.25" y="7" width="9.5" height="6.75" rx="1.5" stroke="currentColor" stroke-width="1.5"/><path d="M5.5 7V5A2.5 2.5 0 0 1 10.25 3.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+    view: 24.0,
+    body: r#"<rect x="4.75" y="10.5" width="14.5" height="10" rx="2.5" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.85"/><path d="M8.25 10.5V7.5A3.75 3.75 0 0 1 15.35 5.75" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"/><circle cx="12" cy="15.5" r="1.25" fill="currentColor"/>"#,
 };
 
 // --- View & Chrome ---
 
 pub static ZOOM_IN: Icon = Icon {
     name: "rv-zoom-in",
-    view: 16.0,
-    body: r#"<circle cx="7" cy="7" r="4.75" stroke="currentColor" stroke-width="1.5"/><path d="M10.6 10.6L14 14M7 5V9M5 7H9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+    view: 24.0,
+    body: r#"<circle cx="10.5" cy="10.5" r="7" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.85"/><path d="M15.75 15.75L20.75 20.75M10.5 7.5V13.5M7.5 10.5H13.5" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"/>"#,
 };
 
 pub static ZOOM_OUT: Icon = Icon {
     name: "rv-zoom-out",
-    view: 16.0,
-    body: r#"<circle cx="7" cy="7" r="4.75" stroke="currentColor" stroke-width="1.5"/><path d="M10.6 10.6L14 14M5 7H9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+    view: 24.0,
+    body: r#"<circle cx="10.5" cy="10.5" r="7" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.85"/><path d="M15.75 15.75L20.75 20.75M7.5 10.5H13.5" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"/>"#,
 };
 
 pub static MAXIMIZE: Icon = Icon {
     name: "rv-maximize",
-    view: 16.0,
-    body: r#"<path d="M2.5 6V2.5H6M10 2.5H13.5V6M13.5 10V13.5H10M6 13.5H2.5V10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+    view: 24.0,
+    body: r#"<rect x="7.5" y="7.5" width="9" height="9" rx="1.5" fill="currentColor" fill-opacity="0.14"/><path d="M4 9V4H9M15 4H20V9M20 15V20H15M9 20H4V15" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
 pub static MINIMIZE: Icon = Icon {
     name: "rv-minimize",
-    view: 16.0,
-    body: r#"<path d="M6 2.5V6H2.5M13.5 6H10V2.5M10 13.5V10H13.5M2.5 10H6V13.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+    view: 24.0,
+    body: r#"<path d="M9 4V9H4M20 9H15V4M15 20V15H20M4 15H9V20" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
 pub static CHECKERBOARD: Icon = Icon {
     name: "rv-checkerboard",
-    view: 16.0,
-    body: r#"<rect x="2.25" y="2.25" width="11.5" height="11.5" rx="1.5" stroke="currentColor" stroke-width="1.5"/><rect x="3" y="3" width="5" height="5" fill="currentColor"/><rect x="8" y="8" width="5" height="5" fill="currentColor"/>"#,
+    view: 24.0,
+    body: r#"<rect x="3.5" y="3.5" width="17" height="17" rx="2.5" fill="currentColor" fill-opacity="0.10" stroke="currentColor" stroke-width="1.85"/><rect x="4.5" y="4.5" width="7.5" height="7.5" fill="currentColor"/><rect x="12" y="12" width="7.5" height="7.5" fill="currentColor"/>"#,
 };
 
 pub static SIDEBAR: Icon = Icon {
     name: "rv-sidebar",
-    view: 16.0,
-    body: r#"<rect x="2" y="2.5" width="12" height="11" rx="1.5" stroke="currentColor" stroke-width="1.5"/><path d="M10 2.5V13.5" stroke="currentColor" stroke-width="1.5"/>"#,
+    view: 24.0,
+    body: r#"<rect x="3" y="4" width="18" height="16" rx="2.5" fill="currentColor" fill-opacity="0.10" stroke="currentColor" stroke-width="1.85"/><rect x="14.5" y="4" width="6.5" height="16" rx="2" fill="currentColor" fill-opacity="0.22"/><path d="M14.5 4V20" stroke="currentColor" stroke-width="1.85"/>"#,
 };
 
 pub static SUN: Icon = Icon {
     name: "rv-sun",
-    view: 16.0,
-    body: r#"<circle cx="8" cy="8" r="2.75" stroke="currentColor" stroke-width="1.5"/><path d="M8 1.75V3M8 13V14.25M1.75 8H3M13 8H14.25M3.6 3.6L4.5 4.5M11.5 11.5L12.4 12.4M12.4 3.6L11.5 4.5M4.5 11.5L3.6 12.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+    view: 24.0,
+    body: r#"<circle cx="12" cy="12" r="4.25" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.85"/><path d="M12 2.75V4.75M12 19.25V21.25M2.75 12H4.75M19.25 12H21.25M5.45 5.45L6.9 6.9M17.1 17.1L18.55 18.55M18.55 5.45L17.1 6.9M6.9 17.1L5.45 18.55" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"/>"#,
 };
 
 pub static MOON: Icon = Icon {
     name: "rv-moon",
-    view: 16.0,
-    body: r#"<path d="M13 9.75A5.25 5.25 0 0 1 6.25 3A5.5 5.5 0 1 0 13 9.75Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+    view: 24.0,
+    body: r#"<path d="M19.75 14.75A7.75 7.75 0 0 1 9.25 4.25A8.25 8.25 0 1 0 19.75 14.75Z" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
 pub static MONITOR: Icon = Icon {
     name: "rv-monitor",
-    view: 16.0,
-    body: r#"<rect x="2" y="2.5" width="12" height="8.25" rx="1.5" stroke="currentColor" stroke-width="1.5"/><path d="M5.5 13.5H10.5M8 10.75V13.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+    view: 24.0,
+    body: r#"<rect x="3" y="4" width="18" height="12.5" rx="2.5" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.85"/><path d="M8.25 20H15.75M12 16.5V20" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"/>"#,
 };
 
 pub static GLOBE: Icon = Icon {
     name: "rv-globe",
-    view: 16.0,
-    body: r#"<circle cx="8" cy="8" r="5.75" stroke="currentColor" stroke-width="1.5"/><path d="M2.5 8H13.5M8 2.25C9.75 4 9.75 12 8 13.75C6.25 12 6.25 4 8 2.25Z" stroke="currentColor" stroke-width="1.5"/>"#,
+    view: 24.0,
+    body: r#"<circle cx="12" cy="12" r="8.5" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.85"/><path d="M3.75 12H20.25M12 3.5C14.75 6 14.75 18 12 20.5C9.25 18 9.25 6 12 3.5Z" stroke="currentColor" stroke-width="1.85"/>"#,
 };
 
 pub static TERMINAL: Icon = Icon {
     name: "rv-terminal",
-    view: 16.0,
-    body: r#"<rect x="2" y="2.5" width="12" height="11" rx="1.5" stroke="currentColor" stroke-width="1.5"/><path d="M4.75 6.25L7 8.25L4.75 10.25M8.5 10.25H11.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+    view: 24.0,
+    body: r#"<rect x="3" y="4" width="18" height="16" rx="2.5" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.85"/><path d="M7.25 9.25L10.5 12L7.25 14.75M12.5 15H16.75" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
 pub static SETTINGS: Icon = Icon {
     name: "rv-settings",
-    view: 16.0,
-    body: r#"<circle cx="8" cy="8" r="2.25" stroke="currentColor" stroke-width="1.5"/><path d="M8 1.75V3.1M8 12.9V14.25M1.75 8H3.1M12.9 8H14.25M3.58 3.58L4.53 4.53M11.47 11.47L12.42 12.42M12.42 3.58L11.47 4.53M4.53 11.47L3.58 12.42" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+    view: 24.0,
+    body: r#"<circle cx="12" cy="12" r="3.25" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.85"/><path d="M12 2.75V5M12 19V21.25M2.75 12H5M19 12H21.25M5.45 5.45L7.1 7.1M16.9 16.9L18.55 18.55M18.55 5.45L16.9 7.1M7.1 16.9L5.45 18.55" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"/><circle cx="12" cy="12" r="7.25" fill="currentColor" fill-opacity="0.10" stroke="currentColor" stroke-width="1.5" stroke-opacity="0.55"/>"#,
 };
 
 // --- File & OS ---
 
 pub static STAR: Icon = Icon {
     name: "rv-star",
-    view: 16.0,
-    body: r#"<path d="M8 2.1L9.75 6.1L14.1 6.5L10.8 9.4L11.8 13.7L8 11.45L4.2 13.7L5.2 9.4L1.9 6.5L6.25 6.1Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>"#,
+    view: 24.0,
+    body: r#"<path d="M12 3.25L14.65 9.1L21 9.75L16.15 14.1L17.6 20.4L12 17.1L6.4 20.4L7.85 14.1L3 9.75L9.35 9.1Z" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round"/>"#,
 };
 
 pub static STAR_FILLED: Icon = Icon {
     name: "rv-star-filled",
-    view: 16.0,
-    body: r#"<path d="M8 2.1L9.75 6.1L14.1 6.5L10.8 9.4L11.8 13.7L8 11.45L4.2 13.7L5.2 9.4L1.9 6.5L6.25 6.1Z" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>"#,
+    view: 24.0,
+    body: r#"<path d="M12 3.25L14.65 9.1L21 9.75L16.15 14.1L17.6 20.4L12 17.1L6.4 20.4L7.85 14.1L3 9.75L9.35 9.1Z" fill="currentColor" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round"/>"#,
 };
 
 pub static COPY: Icon = Icon {
     name: "rv-copy",
-    view: 16.0,
-    body: r#"<rect x="5.5" y="5.5" width="8" height="8" rx="1.25" stroke="currentColor" stroke-width="1.5"/><path d="M10.5 5.5V3.75A1.25 1.25 0 0 0 9.25 2.5H3.75A1.25 1.25 0 0 0 2.5 3.75V9.25A1.25 1.25 0 0 0 3.75 10.5H5.5" stroke="currentColor" stroke-width="1.5"/>"#,
+    view: 24.0,
+    body: r#"<rect x="8.25" y="8.25" width="12" height="12" rx="2" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.85"/><path d="M15.75 8.25V5.75A2 2 0 0 0 13.75 3.75H5.75A2 2 0 0 0 3.75 5.75V13.75A2 2 0 0 0 5.75 15.75H8.25" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"/>"#,
 };
 
 pub static CLIPBOARD: Icon = Icon {
     name: "rv-clipboard",
-    view: 16.0,
-    body: r#"<rect x="3" y="3.25" width="10" height="10.75" rx="1.5" stroke="currentColor" stroke-width="1.5"/><path d="M5.75 2H10.25V4.5H5.75V2Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>"#,
+    view: 24.0,
+    body: r#"<rect x="4.75" y="5.25" width="14.5" height="15.5" rx="2.5" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.85"/><rect x="8.5" y="3" width="7" height="4" rx="1.25" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.85"/>"#,
 };
 
 pub static SAVE: Icon = Icon {
     name: "rv-save",
-    view: 16.0,
-    body: r#"<path d="M3 2.5H11L13.5 5V13.5H3V2.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M5.5 2.5V6H10V2.5M5.5 13.5V9.5H10.5V13.5" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>"#,
+    view: 24.0,
+    body: r#"<path d="M4.5 4H16.25L19.75 7.5V19.5C19.75 20.05 19.3 20.5 18.75 20.5H5.5C4.95 20.5 4.5 20.05 4.5 19.5V4Z" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round"/><path d="M8.25 4V9.25H15.25V4M8.25 20.5V14.25H15.75V20.5" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round"/>"#,
 };
 
 pub static FOLDER_OPEN: Icon = Icon {
     name: "rv-folder-open",
-    view: 16.0,
-    body: r#"<path d="M2 12.75V4A1.25 1.25 0 0 1 3.25 2.75H6.2L7.7 4.25H12.5A1.25 1.25 0 0 1 13.75 5.5V7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M2 12.75L3.75 7.25H14.25L12.5 12.75H2Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>"#,
+    view: 24.0,
+    body: r#"<path d="M3 18.75V6.25C3 5.15 3.9 4.25 5 4.25H9.25L11.4 6.5H18.5C19.6 6.5 20.5 7.4 20.5 8.5V10.75" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 18.75L5.5 11H21.25L18.75 18.75H3Z" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round"/>"#,
 };
 
 pub static EXTERNAL_LINK: Icon = Icon {
     name: "rv-external-link",
-    view: 16.0,
-    body: r#"<path d="M9.5 2.5H13.5V6.5M13.5 2.5L7.5 8.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 9.25V12.25A1.25 1.25 0 0 1 10.75 13.5H3.75A1.25 1.25 0 0 1 2.5 12.25V5.25A1.25 1.25 0 0 1 3.75 4H6.75" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+    view: 24.0,
+    body: r#"<rect x="4" y="6.5" width="13.5" height="13.5" rx="2.5" fill="currentColor" fill-opacity="0.12"/><path d="M14.25 4H20V9.75M20 4L11.25 12.75" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/><path d="M17.5 14V18A2 2 0 0 1 15.5 20H6A2 2 0 0 1 4 18V8.5A2 2 0 0 1 6 6.5H10" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"/>"#,
 };
 
 pub static WALLPAPER: Icon = Icon {
     name: "rv-wallpaper",
-    view: 16.0,
-    body: r#"<rect x="2" y="2.5" width="12" height="8.5" rx="1.5" stroke="currentColor" stroke-width="1.5"/><path d="M2.5 9.5L5.5 6.75L8 9L10.25 7.25L13.5 10M5.75 13.5H10.25M8 11V13.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+    view: 24.0,
+    body: r#"<rect x="3" y="4" width="18" height="12.5" rx="2.5" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.85"/><path d="M3.75 14L8.25 10L12 13.25L15.25 10.75L20.25 14.5M8.5 20H15.5M12 16.5V20" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
 pub static LOCK_SCREEN: Icon = Icon {
     name: "rv-lock-screen",
-    view: 16.0,
-    body: r#"<rect x="2" y="2.25" width="12" height="11.5" rx="1.75" stroke="currentColor" stroke-width="1.5"/><rect x="5.5" y="7.75" width="5" height="3.75" rx="0.75" stroke="currentColor" stroke-width="1.5"/><path d="M6.5 7.75V6.5A1.5 1.5 0 0 1 9.5 6.5V7.75" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+    view: 24.0,
+    body: r#"<rect x="3" y="3.5" width="18" height="17" rx="2.75" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.85"/><rect x="8.25" y="11.5" width="7.5" height="5.5" rx="1.25" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.85"/><path d="M9.75 11.5V9.75A2.25 2.25 0 0 1 14.25 9.75V11.5" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"/>"#,
 };
 
 pub static TRASH: Icon = Icon {
     name: "rv-trash",
-    view: 16.0,
-    body: r#"<path d="M2.75 4.25H13.25M6 4.25V2.5H10V4.25M4.25 4.25L5 13.5H11L11.75 4.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M6.75 7V11M9.25 7V11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+    view: 24.0,
+    body: r#"<path d="M4.25 6.5H19.75M9 6.5V4H15V6.5" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/><path d="M6.25 6.5L7.4 19.75H16.6L17.75 6.5H6.25Z" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/><path d="M10.25 10.5V16M13.75 10.5V16" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"/>"#,
 };
 
 pub static CLOSE: Icon = Icon {
     name: "rv-close",
-    view: 16.0,
-    body: r#"<path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+    view: 24.0,
+    body: r#"<path d="M6 6L18 18M18 6L6 18" stroke="currentColor" stroke-width="1.95" stroke-linecap="round"/>"#,
 };
 
 pub static ALERT: Icon = Icon {
     name: "rv-alert",
-    view: 16.0,
-    body: r#"<path d="M8 2.25L14 13.25H2L8 2.25Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M8 6.5V9.5M8 11.4V11.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+    view: 24.0,
+    body: r#"<path d="M12 3.5L21 19.75H3L12 3.5Z" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round"/><path d="M12 9.5V14M12 16.8V17.3" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"/>"#,
+};
+
+pub static CHECK_CIRCLE: Icon = Icon {
+    name: "rv-check-circle",
+    view: 24.0,
+    body: r#"<circle cx="12" cy="12" r="8.5" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.85"/><path d="M8.5 12.25L10.85 14.6L15.75 9.7" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
 // --- Playback ---
 
 pub static PLAY: Icon = Icon {
     name: "rv-play",
-    view: 16.0,
-    body: r#"<path d="M4.5 3L12.75 8L4.5 13V3Z" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>"#,
+    view: 24.0,
+    body: r#"<path d="M7 4.75L19.25 12L7 19.25V4.75Z" fill="currentColor" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round"/>"#,
 };
 
 pub static PAUSE: Icon = Icon {
     name: "rv-pause",
-    view: 16.0,
-    body: r#"<rect x="4" y="3" width="2.75" height="10" rx="0.75" fill="currentColor"/><rect x="9.25" y="3" width="2.75" height="10" rx="0.75" fill="currentColor"/>"#,
+    view: 24.0,
+    body: r#"<rect x="6" y="4.75" width="4.25" height="14.5" rx="1.25" fill="currentColor"/><rect x="13.75" y="4.75" width="4.25" height="14.5" rx="1.25" fill="currentColor"/>"#,
 };
 
 pub static SKIP_BACK: Icon = Icon {
     name: "rv-skip-back",
-    view: 16.0,
-    body: r#"<path d="M3.5 3.5V12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M12.5 3.75L6.5 8L12.5 12.25V3.75Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>"#,
+    view: 24.0,
+    body: r#"<path d="M5.5 5.25V18.75" stroke="currentColor" stroke-width="1.95" stroke-linecap="round"/><path d="M18.75 5.75L9.75 12L18.75 18.25V5.75Z" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round"/>"#,
 };
 
 pub static SKIP_FORWARD: Icon = Icon {
     name: "rv-skip-forward",
-    view: 16.0,
-    body: r#"<path d="M12.5 3.5V12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M3.5 3.75L9.5 8L3.5 12.25V3.75Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>"#,
+    view: 24.0,
+    body: r#"<path d="M18.5 5.25V18.75" stroke="currentColor" stroke-width="1.95" stroke-linecap="round"/><path d="M5.25 5.75L14.25 12L5.25 18.25V5.75Z" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round"/>"#,
 };
 
 pub static VOLUME: Icon = Icon {
     name: "rv-volume",
-    view: 16.0,
-    body: r#"<path d="M2.5 6.25H5.25L8.75 3.25V12.75L5.25 9.75H2.5V6.25Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M11.25 5.5A3.5 3.5 0 0 1 11.25 10.5M13 3.75A6 6 0 0 1 13 12.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+    view: 24.0,
+    body: r#"<path d="M3.75 9.25H7.75L13 4.75V19.25L7.75 14.75H3.75V9.25Z" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round"/><path d="M16.5 8.25A5.25 5.25 0 0 1 16.5 15.75M19 5.75A8.75 8.75 0 0 1 19 18.25" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"/>"#,
 };
 
 pub static VOLUME_MUTE: Icon = Icon {
     name: "rv-volume-mute",
-    view: 16.0,
-    body: r#"<path d="M2.5 6.25H5.25L8.75 3.25V12.75L5.25 9.75H2.5V6.25Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M11 6L14 10M14 6L11 10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+    view: 24.0,
+    body: r#"<path d="M3.75 9.25H7.75L13 4.75V19.25L7.75 14.75H3.75V9.25Z" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round"/><path d="M16.25 9L21 15M21 9L16.25 15" stroke="currentColor" stroke-width="1.95" stroke-linecap="round"/>"#,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn all_icons_have_24px_viewbox_and_unique_names() {
+        let catalog: &[&Icon] = &[
+            &BRAND_MARK,
+            &IMAGE,
+            &GRID,
+            &FOLDER,
+            &FOLDER_UP,
+            &ROTATE_CCW,
+            &ROTATE_CW,
+            &FLIP_H,
+            &FLIP_V,
+            &CROP,
+            &RESIZE,
+            &UNDO,
+            &REDO,
+            &RESET,
+            &LOCK,
+            &UNLOCK,
+            &ZOOM_IN,
+            &ZOOM_OUT,
+            &MAXIMIZE,
+            &MINIMIZE,
+            &CHECKERBOARD,
+            &SIDEBAR,
+            &SUN,
+            &MOON,
+            &MONITOR,
+            &GLOBE,
+            &TERMINAL,
+            &SETTINGS,
+            &STAR,
+            &STAR_FILLED,
+            &COPY,
+            &CLIPBOARD,
+            &SAVE,
+            &FOLDER_OPEN,
+            &EXTERNAL_LINK,
+            &WALLPAPER,
+            &LOCK_SCREEN,
+            &TRASH,
+            &CLOSE,
+            &ALERT,
+            &CHECK_CIRCLE,
+            &PLAY,
+            &PAUSE,
+            &SKIP_BACK,
+            &SKIP_FORWARD,
+            &VOLUME,
+            &VOLUME_MUTE,
+        ];
+        let mut names = HashSet::new();
+        for glyph in catalog {
+            assert_eq!(
+                glyph.view, 24.0,
+                "icon {} must use 24px viewBox",
+                glyph.name
+            );
+            assert!(!glyph.name.is_empty());
+            assert!(!glyph.body.trim().is_empty());
+            assert!(
+                glyph.view_box().is_some(),
+                "invalid viewBox for {}",
+                glyph.name
+            );
+            assert!(
+                names.insert(glyph.name),
+                "duplicate icon name: {}",
+                glyph.name
+            );
+        }
+    }
+}

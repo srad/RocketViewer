@@ -179,6 +179,16 @@ pub fn reduce(state: &mut AppState, cmd: AppCommand) -> Vec<AppEffect> {
         AppCommand::OpenLogFolder => {
             effects.push(AppEffect::OpenLogFolder);
         }
+        AppCommand::RegisterImageAssociations => {
+            effects.push(AppEffect::RegisterImageAssociations);
+        }
+        AppCommand::ImageAssociationsRegistered { count } => {
+            state.last_notice = Some(StatusNotice {
+                is_error: false,
+                message_key: "notice-associations-registered".to_string(),
+                detail: Some(count.to_string()),
+            });
+        }
         AppCommand::DeleteCompleted {
             next_path,
             directory_index,

@@ -1152,4 +1152,15 @@ mod tests {
             MediaContent::Animated { ref frames, .. } if frames.len() == 2
         ));
     }
+
+    #[test]
+    fn supported_image_extensions_are_accepted_by_default_decoders() {
+        let reg = CodecRegistry::with_defaults();
+        for &ext in ImageFormatKind::supported_image_extensions() {
+            assert!(
+                reg.decoders.iter().any(|d| d.can_decode(Some(ext), &[])),
+                "supported image extension .{ext} has no matching decoder in CodecRegistry::with_defaults()"
+            );
+        }
+    }
 }

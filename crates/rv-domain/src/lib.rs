@@ -11,6 +11,7 @@ pub use error::{AppError, DomainResult};
 pub use media::{
     AnimationFrame, ColorSpaceKind, DecodedImage, ExifInfo, ExifOrientation, HistogramData,
     ImageFormatKind, MediaContent, MediaMetadata, VideoFrameYuv, VideoTrackInfo,
+    SUPPORTED_IMAGE_EXTENSIONS,
 };
 pub use natural_sort::natural_cmp;
 pub use navigation::{
@@ -230,5 +231,26 @@ mod tests {
                 "photo10.jpg",
             ]
         );
+    }
+
+    #[test]
+    fn supported_image_extensions_are_unique_lowercase_and_non_video() {
+        use std::collections::HashSet;
+
+        let exts = ImageFormatKind::supported_image_extensions();
+        assert!(!exts.is_empty());
+        let mut seen = HashSet::new();
+        for &ext in exts {
+            assert!(!ext.is_empty());
+            assert!(!ext.starts_with('.'), "extension should omit dot: {ext}");
+            assert_eq!(ext, ext.to_ascii_lowercase(), "must be lowercase: {ext}");
+            assert!(seen.insert(ext), "duplicate image extension: {ext}");
+            let kind = ImageFormatKind::from_extension(ext);
+            assert_ne!(kind, ImageFormatKind::Unknown, "unknown ext: {ext}");
+            assert!(!kind.is_video(), "video ext must not be listed: {ext}");
+        }
+        for video_ext in ["mp4", "mkv", "webm", "mov", "avi"] {
+            assert!(!exts.contains(&video_ext));
+        }
     }
 }

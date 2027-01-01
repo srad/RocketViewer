@@ -279,6 +279,15 @@ impl SessionController {
                     }
                 }
             }
+            AppEffect::RegisterImageAssociations => {
+                let extensions = ImageFormatKind::supported_image_extensions();
+                match self.shell.register_image_file_associations(extensions) {
+                    Ok(()) => queue.push_back(AppCommand::ImageAssociationsRegistered {
+                        count: extensions.len(),
+                    }),
+                    Err(e) => queue.push_back(AppCommand::ActionFailed(e)),
+                }
+            }
             AppEffect::TrashCurrentFile(path) => match self.shell.trash_file(&path) {
                 Ok(()) => {
                     self.prefetch.cache_mut().invalidate(&path);

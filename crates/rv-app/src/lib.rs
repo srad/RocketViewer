@@ -470,5 +470,33 @@ mod tests {
         ctrl.dispatch(AppCommand::OpenPath(vid));
         ctrl.dispatch(AppCommand::RotateRight);
         assert!(!ctrl.state.edit_stack.is_dirty());
+
+        // Image file associations command registers all supported image extensions (no video)
+        let expected_exts = ImageFormatKind::supported_image_extensions();
+        ctrl.dispatch(AppCommand::RegisterImageAssociations);
+        let calls = shell.recorded_calls();
+        let expected_call = format!("register_image_associations:{}", expected_exts.join(","));
+        assert!(
+            calls.contains(&expected_call),
+            "expected {expected_call} in {calls:?}"
+        );
+        let notice = ctrl
+            .state
+            .last_notice
+            .as_ref()
+            .expect("confirmation notice");
+        assert!(!notice.is_error);
+        assert_eq!(notice.message_key, "notice-associations-registered");
+        assert_eq!(
+            notice.detail.as_deref(),
+            Some(expected_exts.len().to_string().as_str())
+        );
+
+        // Failure from platform shell surfaces as an error notice
+        *shell.fail_next_action.lock().unwrap() = Some("registry denied".into());
+        ctrl.dispatch(AppCommand::RegisterImageAssociations);
+        let err_notice = ctrl.state.last_notice.as_ref().expect("error notice");
+        assert!(err_notice.is_error);
+        assert_eq!(err_notice.message_key, "err-os-action-failed");
     }
 }

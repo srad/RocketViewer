@@ -163,4 +163,52 @@ mod tests {
         open_res.unwrap();
         assert_eq!(matching_count, 1);
     }
+
+    #[test]
+    fn image_file_association_helpers_and_mock_shell_work_without_touching_os() {
+        use shell::{
+            image_mime_types_for_extensions, normalize_association_extensions,
+            render_linux_desktop_entry, windows_register_associations_script,
+        };
+
+        let normalized = normalize_association_extensions(&[
+            "PNG", ".jpg", " png ", "bad;ext", "../evil", "svg",
+        ]);
+        assert_eq!(normalized, vec![".png", ".jpg", ".svg"]);
+
+        let all_supported = ImageFormatKind::supported_image_extensions();
+        let norm_all = normalize_association_extensions(all_supported);
+        assert_eq!(norm_all.len(), all_supported.len());
+        assert!(norm_all.contains(&".png".to_string()));
+        assert!(norm_all.contains(&".svg".to_string()));
+        assert!(norm_all.contains(&".cr3".to_string()));
+        assert!(!norm_all.contains(&".mp4".to_string()));
+
+        let mimes = image_mime_types_for_extensions(all_supported);
+        assert!(mimes.contains(&"image/png"));
+        assert!(mimes.contains(&"image/jpeg"));
+        assert!(mimes.contains(&"image/svg+xml"));
+        assert!(mimes.contains(&"image/x-adobe-dng"));
+        assert!(mimes.iter().all(|m| m.starts_with("image/")));
+
+        let desktop = render_linux_desktop_entry(
+            std::path::Path::new(r#"/opt/Rocket Viewer/rocketviewer"#),
+            &["image/png", "image/jpeg"],
+        );
+        assert!(desktop.contains("Exec=\"/opt/Rocket Viewer/rocketviewer\" %f"));
+        assert!(desktop.contains("MimeType=image/png;image/jpeg;"));
+
+        let ps = windows_register_associations_script();
+        assert!(ps.contains("HKCU:\\Software\\RegisteredApplications"));
+        assert!(ps.contains("ms-settings:defaultapps?registeredAppUser=RocketViewer"));
+        assert!(ps.contains("SHChangeNotify"));
+
+        let mock = MockPlatformShell::new(false);
+        mock.register_image_file_associations(&["png", "jpg"])
+            .unwrap();
+        assert_eq!(
+            mock.recorded_calls(),
+            vec!["register_image_associations:png,jpg"]
+        );
+    }
 }
