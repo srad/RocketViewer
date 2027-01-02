@@ -111,6 +111,23 @@ impl AppState {
         }
     }
 
+    /// Whether a file can be opened now. Otherwise `reduce` drops the command without a trace.
+    pub fn can_open(&self) -> bool {
+        !self.is_saving
+            && !self.confirming_delete
+            && !self.guard.is_prompt_open()
+            && !(self.is_loading && self.edit_stack.is_dirty())
+    }
+
+    /// The zoom of what is on screen, which is a picture as long as a preview shows.
+    pub fn display_zoom(&self) -> ZoomState {
+        ZoomState {
+            is_video: self.preview.is_none()
+                && self.active_media.as_ref().is_some_and(|m| m.is_video()),
+            ..self.zoom
+        }
+    }
+
     pub fn window_title(&self) -> String {
         match &self.active_path {
             Some(path) => {
@@ -220,6 +237,8 @@ pub enum AppCommand {
     CycleBackdrop,
     SetBackdrop(BackdropMode),
     SetWrapNavigation(bool),
+    SetSingleInstance(bool),
+    SetAnimateZoom(bool),
     SetJpegSaveQuality(u8),
     ToggleFullscreen,
     PointerMoved,
@@ -238,6 +257,7 @@ pub enum AppCommand {
     VideoStepForward,
     VideoStepBackward,
     VideoToggleMute,
+    VideoToggleLoop,
     VideoSetVolume(u8),
     VideoSetSpeed(PlaybackSpeed),
     TickVideo {

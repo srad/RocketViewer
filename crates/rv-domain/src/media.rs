@@ -399,4 +399,10 @@ impl MediaContent {
             Self::Animated { metadata, .. } | Self::Video { metadata, .. } => Some(metadata),
         }
     }
+
+    /// Whether the file is a video. A GIF too large to decode is `Self::Video` too, but keeps its
+    /// own format.
+    pub fn is_video(&self) -> bool {
+        self.metadata().is_some_and(|m| m.format.is_video())
+    }
 }

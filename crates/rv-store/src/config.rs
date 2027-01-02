@@ -20,6 +20,9 @@ pub struct AppConfig {
     pub library_thumb_size: u32,
     pub video_default_volume_pct: u8,
     pub video_muted: bool,
+    pub video_loop: bool,
+    pub single_instance: bool,
+    pub animate_zoom: bool,
 }
 
 impl AppConfig {
@@ -53,6 +56,9 @@ impl Default for AppConfig {
             library_thumb_size: 256,
             video_default_volume_pct: 80,
             video_muted: true,
+            video_loop: false,
+            single_instance: true,
+            animate_zoom: true,
         }
     }
 }

@@ -3,13 +3,15 @@
 
 #[cfg(feature = "rune-ui")]
 pub mod native {
+    use crate::cli::CliArgs;
     use crate::icons;
     use crate::offer::{self, Offers};
     use crate::theme::{self, StudioTheme, StudioThemeCache, ThemeRequest};
+    use clap::Parser;
     use rune::{
         col, el, icon, row, spacer, text, App, AppSpec, ChromeInsets, CloseResponse, Color,
-        ColorScheme, Cursor, Cx, Drag, El, Icon, ImageFilter, Key, KeyEvent, Phase, Pixels,
-        ScrollSpec, Shadow, TextStyle, Titlebar, Tx, Waker, WheelEvent,
+        ColorScheme, Cursor, Cx, Drag, El, Icon, ImageFilter, Key, KeyEvent, LaunchArgs, Phase,
+        Pixels, ScrollSpec, Shadow, TextStyle, Titlebar, Tx, Waker, WheelEvent,
     };
     use rune_kit::{
         root as kit_root, Button, ButtonVariant, ControlSize, Dialog, IconButton,
@@ -20,14 +22,16 @@ pub mod native {
     use rv_codecs::{bake_edits, CodecRegistry};
     use rv_domain::{
         AppMode, BackdropMode, ColorSpaceKind, CropAspectPreset, DecodedImage, DomainResult,
-        EditOp, LibrarySortBy, MediaContent, MediaMetadata, NormalizedRect, ThemeMode,
-        ThumbnailCache, UnsavedDecision, ViewportRenderer, WallpaperStyle,
+        EditOp, LibrarySortBy, MediaContent, MediaMetadata, NormalizedRect, PlaybackPositions,
+        ThemeMode, ThumbnailCache, UnsavedDecision, ViewportRenderer, WallpaperStyle, ZoomView,
     };
     use rv_i18n::ALL_LOCALES;
     use rv_platform::DirectoryWatcher;
     use rv_render_wgpu::{TileCoord, TileRect, TiledImagePlan, TiledTexturePlanner};
+    use rv_store::AppConfig;
     use std::collections::{HashMap, HashSet};
-    use std::path::PathBuf;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::mpsc::{self, Receiver, SyncSender};
     use std::sync::{Arc, Mutex, OnceLock};
@@ -241,10 +245,28 @@ pub mod native {
                 pending: Latest::default(),
             }
         }
+        /// The tiles in the window when the picture lies at `rect`, or none where the overview is
+        /// sharp enough.
+        fn needed(&self, rect: [f32; 4], window: [f32; 2], dpi: f32) -> Vec<TileRect> {
+            let [x, y, w, h] = rect;
+            if w.max(h) * dpi <= 2048. {
+                return Vec::new();
+            }
+            TiledTexturePlanner::default().visible_tiles(
+                &self.plan,
+                -x / w,
+                -y / h,
+                (window[0] - x) / w,
+                (window[1] - y) / h,
+                0,
+            )
+        }
+        /// Loads the tiles for a picture that lies at `rect`, or is on its way there.
         fn update(
             &mut self,
-            uv: [f32; 4],
-            size: f32,
+            rect: [f32; 4],
+            window: [f32; 2],
+            dpi: f32,
             budget: usize,
             wake: rv_app::cache::Wake,
         ) -> bool {
@@ -253,12 +275,7 @@ pub mod native {
                 self.resident.extend(done);
                 changed = true;
             }
-            let visible = if size > 2048. {
-                TiledTexturePlanner::default()
-                    .visible_tiles(&self.plan, uv[0], uv[1], uv[2], uv[3], 0)
-            } else {
-                Vec::new()
-            };
+            let visible = self.needed(rect, window, dpi);
             if visible == self.visible {
                 return changed;
             }
@@ -301,47 +318,55 @@ pub mod native {
             }
             true
         }
-        fn ready(&self) -> bool {
-            !self.visible.is_empty()
-                && self
-                    .visible
-                    .iter()
-                    .all(|t| self.resident.contains_key(&t.coord))
-        }
-        fn draw(&self, mut viewport: El, [x, y, w, h]: [f32; 4], filter: ImageFilter) -> El {
+        /// The tiles in the window, or none if the overview has to do because some are missing.
+        fn draw(&self, rect: [f32; 4], window: [f32; 2], dpi: f32, filter: ImageFilter) -> Vec<El> {
+            let [x, y, w, h] = rect;
             let sx = w / self.source.width as f32;
             let sy = h / self.source.height as f32;
-            for t in &self.visible {
-                let left = x + t.valid_x as f32 * sx;
-                let top = y + t.valid_y as f32 * sy;
-                viewport = viewport.child(
-                    el().key(format!("tile-{}-{}", t.coord.col, t.coord.row))
-                        .absolute(left, top)
-                        .size(t.valid_w as f32 * sx, t.valid_h as f32 * sy)
-                        .clip_rounded(0.)
-                        .child(
-                            el().absolute(
-                                -((t.valid_x - t.padded_x) as f32) * sx,
-                                -((t.valid_y - t.padded_y) as f32) * sy,
-                            )
-                            .size(t.padded_w as f32 * sx, t.padded_h as f32 * sy)
-                            .pixels(&self.resident[&t.coord])
-                            .image_filter(filter),
-                        ),
-                );
-            }
-            viewport
+            let tiles = self.needed(rect, window, dpi).into_iter().map(|t| {
+                let pixels = self.resident.get(&t.coord)?;
+                let tile = el()
+                    .key(format!("tile-{}-{}", t.coord.col, t.coord.row))
+                    .absolute(x + t.valid_x as f32 * sx, y + t.valid_y as f32 * sy)
+                    .size(t.valid_w as f32 * sx, t.valid_h as f32 * sy)
+                    .clip_rounded(0.)
+                    .child(
+                        el().absolute(
+                            -((t.valid_x - t.padded_x) as f32) * sx,
+                            -((t.valid_y - t.padded_y) as f32) * sy,
+                        )
+                        .size(t.padded_w as f32 * sx, t.padded_h as f32 * sy)
+                        .pixels(pixels)
+                        .image_filter(filter),
+                    );
+                Some(tile)
+            });
+            tiles.collect::<Option<_>>().unwrap_or_default()
         }
     }
 
+    /// How long a zoom takes on screen.
+    const ZOOM_SECONDS: f64 = 0.15;
+
+    /// A zoom on its way from one view of a picture to the one that the app state asks for.
+    struct ZoomMotion {
+        picture: (Option<PathBuf>, Option<(u32, u32)>),
+        from: ZoomView,
+        shown: ZoomView,
+        started: f64,
+    }
+
     pub struct RuneShellState {
-        start: Option<PathBuf>,
+        /// A file or folder from the command line, of this start or of a later one.
+        open_request: Option<PathBuf>,
         viewport: [f32; 2],
         dpi: f32,
         player: Option<crate::playback::Player>,
+        positions: Option<Arc<dyn PlaybackPositions>>,
         preview_id: Option<Arc<[u8]>>,
         prepared: Latest<DomainResult<(DecodedImage, Option<DecodedImage>)>>,
         tiles: Option<Tiles>,
+        zoom_motion: Option<ZoomMotion>,
         pub controller: SessionController,
         shared_frame: SharedFrameHandle,
         display_pixels: Pixels,
@@ -396,12 +421,14 @@ pub mod native {
             let last_theme_mode = controller.state.config.theme;
             let mut state = Self {
                 player: None,
-                start: None,
+                positions: None,
+                open_request: None,
                 viewport: [1200., 720.],
                 dpi: 1.,
                 preview_id: None,
                 prepared: Latest::default(),
                 tiles: None,
+                zoom_motion: None,
                 controller,
                 shared_frame,
                 display_pixels: Pixels::new(),
@@ -537,8 +564,11 @@ pub mod native {
             if self.tiles.is_none() {
                 return false;
             }
-            let [w, h] = self.viewport;
-            let Some((x, y, dw, dh, _)) = compute_viewport_image_rect(self, w, h, self.dpi) else {
+            let (window, dpi) = (self.viewport, self.dpi);
+            let Some((x, y, dw, dh, _)) = self
+                .zoom_target(window, dpi)
+                .and_then(|view| compute_viewport_image_rect(self, view, window, dpi))
+            else {
                 return false;
             };
             let slot = self.waker_slot.clone();
@@ -549,8 +579,9 @@ pub mod native {
                 .vram_tile_budget_mb
                 .saturating_mul(1024 * 1024);
             self.tiles.as_mut().unwrap().update(
-                [-x / dw, -y / dh, (w - x) / dw, (h - y) / dh],
-                dw.max(dh) * self.dpi,
+                [x, y, dw, dh],
+                window,
+                dpi,
                 budget,
                 Arc::new(move || {
                     if let Some(w) = slot.get() {
@@ -558,6 +589,70 @@ pub mod native {
                     }
                 }),
             )
+        }
+
+        /// The size of the picture with its edits.
+        fn picture_size(&self) -> Option<(u32, u32)> {
+            if self.display_dims.0 > 0 && self.display_dims.1 > 0 {
+                return Some(self.display_dims);
+            }
+            let st = &self.controller.state;
+            let meta = st.active_media.as_ref()?.metadata()?;
+            Some(st.edit_stack.effective_dimensions(meta.width, meta.height))
+        }
+
+        /// The view that the app state asks for.
+        fn zoom_target(&self, [w, h]: [f32; 2], dpi: f32) -> Option<ZoomView> {
+            let (img_w, img_h) = self.picture_size()?;
+            let zoom = self.controller.state.display_zoom();
+            Some(zoom.view(img_w, img_h, w, h, dpi.max(0.25)))
+        }
+
+        /// The view on screen, which may still be on its way to the target.
+        fn zoom_on_screen(&self, window: [f32; 2], dpi: f32) -> Option<ZoomView> {
+            match &self.zoom_motion {
+                Some(motion) => Some(motion.shown),
+                None => self.zoom_target(window, dpi),
+            }
+        }
+
+        /// Lets the next change of the zoom start from what is on screen now.
+        fn start_zoom(&mut self, now: f64) {
+            self.step_zoom(now);
+            if let Some(from) = self.zoom_on_screen(self.viewport, self.dpi) {
+                self.zoom_motion = Some(ZoomMotion {
+                    picture: self.picture(),
+                    from,
+                    shown: from,
+                    started: now,
+                });
+            }
+        }
+
+        /// Moves a running zoom on to `now`. It ends at the target, or when the picture changes.
+        fn step_zoom(&mut self, now: f64) -> bool {
+            let Some(mut motion) = self.zoom_motion.take() else {
+                return false;
+            };
+            let target = self.zoom_target(self.viewport, self.dpi);
+            if let Some(target) = target.filter(|_| motion.picture == self.picture()) {
+                let t = ((now - motion.started) / ZOOM_SECONDS).clamp(0., 1.) as f32;
+                motion.shown = motion.from.approach(target, 1. - (1. - t).powi(3));
+                if motion.shown != target {
+                    self.zoom_motion = Some(motion);
+                }
+            }
+            true
+        }
+
+        /// Tells pictures apart while one of them zooms.
+        fn picture(&self) -> (Option<PathBuf>, Option<(u32, u32)>) {
+            let st = &self.controller.state;
+            let path = match &st.preview {
+                Some(preview) => Some(preview.metadata.path.clone()),
+                None => st.active_path.clone(),
+            };
+            (path, self.picture_size())
         }
 
         fn sync_watcher(&mut self) {
@@ -664,6 +759,10 @@ pub mod native {
         }
 
         fn next_timer_delay(&self) -> Option<Duration> {
+            if self.zoom_motion.is_some() {
+                // Rune turns this into the next frame of the display.
+                return Some(Duration::ZERO);
+            }
             let st = &self.controller.state;
             let mut min_ms: Option<u64> = None;
 
@@ -704,15 +803,16 @@ pub mod native {
                 self.player = None;
                 return false;
             }
-            let new = self
+            if self
                 .player
                 .as_ref()
-                .is_none_or(|p| !Arc::ptr_eq(&p.media, media));
-            if new {
+                .is_none_or(|p| !Arc::ptr_eq(&p.media, media))
+            {
                 let slot = self.waker_slot.clone();
                 self.player = Some(crate::playback::Player::start(
                     media.clone(),
                     transport,
+                    self.positions.clone(),
                     Arc::new(move || {
                         if let Some(w) = slot.get() {
                             w()
@@ -740,7 +840,7 @@ pub mod native {
                     transport.position_ms = transport.track.duration_ms;
                 }
             }
-            player.sync(transport, seek || (new && transport.position_ms > 0));
+            player.sync(transport, seek);
             if let Some(rgba) = result.frame {
                 let (width, height) = (transport.track.width, transport.track.height);
                 self.display_dims = (width, height);
@@ -769,6 +869,15 @@ pub mod native {
                     .video_transport
                     .as_ref()
                     .is_some_and(|v| !v.playing && v.position_ms >= v.track.duration_ms);
+            let zooms = matches!(
+                cmd,
+                AppCommand::ZoomAt { .. }
+                    | AppCommand::ToggleZoomFitOrActual
+                    | AppCommand::ResetZoomFit
+            );
+            if zooms && self.controller.state.config.animate_zoom {
+                self.start_zoom(tx.clock());
+            }
             self.controller.dispatch(cmd);
             self.sync_playback(seek);
             self.sync_pixels();
@@ -796,7 +905,61 @@ pub mod native {
         Pixels::from_rgba(24, 24, rgba)
     }
 
+    /// Hands this start to the running window of the same edition, if there is one.
+    pub fn running_window_takes_over(data_dir: &Path) -> bool {
+        !rune::single_instance(&instance_id(data_dir))
+    }
+
+    /// The installed app, each portable copy and development builds have their own window.
+    fn instance_id(data_dir: &Path) -> String {
+        let mut hasher = DefaultHasher::new();
+        rv_store::normalize_path_key(data_dir).hash(&mut hasher);
+        let build = if cfg!(debug_assertions) { ".dev" } else { "" };
+        // The hash follows a letter because Linux also uses the id as a D-Bus name.
+        format!("rocketviewer.i{:016x}{build}", hasher.finish())
+    }
+
     impl RuneShellState {
+        /// Takes over a later start of the app. `launch` holds its command line and folder.
+        fn receive(&mut self, launch: LaunchArgs) {
+            let args = std::iter::once("rocketviewer".into()).chain(launch.args);
+            let file = CliArgs::try_parse_from(args).ok().and_then(|a| a.file);
+            if let Some(file) = file {
+                self.open_request = Some(launch.cwd.unwrap_or_default().join(file));
+                self.is_settings_open = false;
+            }
+        }
+
+        /// Opens what the command line asked for, once no question, save or reload is in the way.
+        fn open_requested(&mut self) -> bool {
+            if !self.controller.state.can_open() {
+                return false;
+            }
+            let Some(target) = self.open_request.take() else {
+                return false;
+            };
+            let command = if self.shows_picture(&target) {
+                AppCommand::SwitchMode(AppMode::Viewer)
+            } else if target.is_dir() {
+                AppCommand::LibraryOpenFolder(target)
+            } else {
+                AppCommand::OpenPath(target)
+            };
+            self.controller.dispatch(command);
+            true
+        }
+
+        /// Whether `file` is open as it is on disk. Loading it again would only lose the zoom and
+        /// unsaved edits. Videos don't count, because opening one again should play it.
+        fn shows_picture(&self, file: &Path) -> bool {
+            let st = &self.controller.state;
+            let absolute = |path: &Path| std::path::absolute(path).ok();
+            !st.is_loading
+                && !st.conflicted
+                && st.video_transport.is_none()
+                && st.active_path.as_deref().and_then(absolute) == absolute(file)
+        }
+
         /// The format on screen, unless the offer has to make room for something else.
         fn offer_format(&self) -> Option<&'static str> {
             let st = &self.controller.state;
@@ -832,14 +995,8 @@ pub mod native {
                 }),
                 || Box::new(rv_platform::FsDirectoryNavigator::new()),
             );
-            if let Some(target) = s.start.take() {
-                s.controller.dispatch(if target.is_dir() {
-                    AppCommand::LibraryOpenFolder(target)
-                } else {
-                    AppCommand::OpenPath(target)
-                });
-            }
         }
+        s.open_requested();
         s.sync_pixels();
         s.sync_watcher();
         s.sync_library_thumbnails();
@@ -848,6 +1005,7 @@ pub mod native {
     fn poll(s: &mut RuneShellState, now_secs: f64, tx: &mut Tx) -> bool {
         let previous_media = s.controller.state.active_media.clone();
         let mut changed = s.controller.poll_background();
+        changed |= s.open_requested();
         let (visible, loading) = (s.offer_format(), s.controller.state.is_loading);
         if let Some(o) = &mut s.offers {
             changed |= o.poll(visible, loading);
@@ -922,12 +1080,14 @@ pub mod native {
             }
 
             if s.controller.state.is_fullscreen && s.controller.state.chrome_visible {
-                let was_visible = s.controller.state.chrome_visible;
+                // The video bar must not vanish under a resting pointer or in mid-drag.
                 s.controller
-                    .dispatch(AppCommand::TickChromeAutoHide { elapsed_ms });
-                if s.controller.state.chrome_visible != was_visible {
-                    changed = true;
-                }
+                    .dispatch(if tx.is_hovered("rv-video-bar-wrap") {
+                        AppCommand::PointerMoved
+                    } else {
+                        AppCommand::TickChromeAutoHide { elapsed_ms }
+                    });
+                changed |= !s.controller.state.chrome_visible;
             }
         }
 
@@ -935,6 +1095,7 @@ pub mod native {
             changed = true;
         }
         changed |= s.sync_playback(false);
+        changed |= s.step_zoom(now_secs);
         s.sync_watcher();
         s.sync_library_thumbnails();
         s.sync_window_tx(tx);
@@ -1122,19 +1283,21 @@ pub mod native {
         codecs: Arc<CodecRegistry>,
         thumb_cache: Arc<dyn ThumbnailCache>,
     ) -> App<RuneShellState> {
-        app_with_target(controller, shared_frame, codecs, thumb_cache, None)
+        app_with_target(controller, shared_frame, codecs, thumb_cache, None, None)
     }
     fn app_with_target(
         controller: SessionController,
         shared_frame: SharedFrameHandle,
         codecs: Arc<CodecRegistry>,
         thumb_cache: Arc<dyn ThumbnailCache>,
+        positions: Option<Arc<dyn PlaybackPositions>>,
         target: Option<PathBuf>,
     ) -> App<RuneShellState> {
         let initial_title = controller.state.window_title();
         let initial_scheme = theme_mode_to_color_scheme(controller.state.config.theme);
         let mut state = RuneShellState::new(controller, shared_frame, codecs, thumb_cache);
-        state.start = target;
+        state.positions = positions;
+        state.open_request = target;
         let mut spec = AppSpec::without_init(initial_title, (1360.0, 840.0), view);
         spec.min_size = Some((1020.0, 620.0));
         spec.setup = Some(setup);
@@ -1151,6 +1314,11 @@ pub mod native {
             .titlebar(Titlebar::new(40.0).own_frame(true))
             .color_scheme(initial_scheme)
             .on_close_request(handle_close_request)
+            .on_quit(|s, _| {
+                if let Some(player) = s.player.take() {
+                    player.finish();
+                }
+            })
     }
 
     pub fn launch_rune_window(
@@ -1158,6 +1326,7 @@ pub mod native {
         shared_frame: SharedFrameHandle,
         codecs: Arc<CodecRegistry>,
         thumb_cache: Arc<dyn ThumbnailCache>,
+        positions: Arc<dyn PlaybackPositions>,
         target: Option<PathBuf>,
     ) {
         controller.enable_async(Arc::new(|| {}), || {
@@ -1172,7 +1341,20 @@ pub mod native {
                 tracing::warn!(%error, "Could not set window icon");
             }
         }
-        app_with_target(controller, shared_frame, codecs, thumb_cache, target).run();
+        let app = app_with_target(
+            controller,
+            shared_frame,
+            codecs,
+            thumb_cache,
+            Some(positions),
+            target,
+        );
+        let window = app.handle();
+        app.on_open_args(move |s, launch, _| {
+            s.receive(launch);
+            window.open();
+        })
+        .run();
     }
 
     fn apply_shadows(mut element: El, shadows: &[Shadow]) -> El {
@@ -1270,30 +1452,21 @@ pub mod native {
         }
     }
 
+    /// Where `view` puts the picture in the viewport, and whether it shows hard pixels.
     fn compute_viewport_image_rect(
         state: &RuneShellState,
-        vp_w: f32,
-        vp_h: f32,
+        view: ZoomView,
+        [vp_w, vp_h]: [f32; 2],
         dpi_scale: f32,
     ) -> Option<(f32, f32, f32, f32, bool)> {
-        let (eff_w, eff_h) = if state.display_dims.0 > 0 && state.display_dims.1 > 0 {
-            state.display_dims
-        } else {
-            let meta = state.controller.state.active_media.as_ref()?.metadata()?;
-            state
-                .controller
-                .state
-                .edit_stack
-                .effective_dimensions(meta.width, meta.height)
-        };
+        let (eff_w, eff_h) = state.picture_size()?;
         let safe_dpi = dpi_scale.max(0.25);
-        let zoom = &state.controller.state.zoom;
-        let scale = zoom.effective_scale(eff_w, eff_h, vp_w, vp_h, safe_dpi);
-        let draw_w = ((eff_w as f32 * scale) / safe_dpi).max(1.0);
-        let draw_h = ((eff_h as f32 * scale) / safe_dpi).max(1.0);
-        let left = (vp_w - draw_w) * 0.5 + zoom.pan_x * vp_w;
-        let top = (vp_h - draw_h) * 0.5 + zoom.pan_y * vp_h;
-        let nearest = zoom.use_nearest_neighbor(eff_w, eff_h, vp_w, vp_h, safe_dpi);
+        let draw_w = ((eff_w as f32 * view.scale) / safe_dpi).max(1.0);
+        let draw_h = ((eff_h as f32 * view.scale) / safe_dpi).max(1.0);
+        let left = (vp_w - draw_w) * 0.5 + view.pan_x * vp_w;
+        let top = (vp_h - draw_h) * 0.5 + view.pan_y * vp_h;
+        let zoom = state.controller.state.display_zoom();
+        let nearest = zoom.use_nearest_neighbor(view.scale);
         Some((left, top, draw_w, draw_h, nearest))
     }
 
@@ -1331,6 +1504,19 @@ pub mod native {
             .fill(t.panel)
             .on_drop_files(|s: &mut RuneShellState, paths: &[PathBuf], tx: &mut Tx| {
                 s.dispatch_cmd(AppCommand::HandleDroppedFiles(paths.to_vec()), tx);
+            })
+            // Covers the controls too, so using them in fullscreen keeps them visible.
+            .on_pointer_move_local(|s: &mut RuneShellState, _p, tx: &mut Tx| {
+                if !s.controller.state.is_fullscreen {
+                    tx.live_only();
+                    return;
+                }
+                if s.controller.state.chrome_visible && s.controller.state.chrome_idle_ms < 250 {
+                    s.controller.state.chrome_idle_ms = 0;
+                    tx.live_only();
+                    return;
+                }
+                s.dispatch_cmd(AppCommand::PointerMoved, tx);
             });
 
         if show_chrome && !ctrl.state.is_fullscreen {
@@ -1492,6 +1678,12 @@ pub mod native {
                 text(loc.translate("app-name", &[]))
                     .font(TextStyle::new(14.5 * scale, 600.0))
                     .color(k.c.text_base),
+            )
+            .child(
+                text(concat!("v", env!("CARGO_PKG_VERSION")))
+                    .key("titlebar-version")
+                    .font(k.ty.small)
+                    .color(k.c.text_muted),
             )
             .child(text("/").font(k.ty.small).color(k.c.text_faint))
             .child(subtitle_el);
@@ -2052,6 +2244,28 @@ pub mod native {
             .child(control)
     }
 
+    /// A row with a switch for one on/off setting: `read` shows it and `set` changes it.
+    fn settings_switch_row(
+        k: &Kit,
+        config: &AppConfig,
+        key: &'static str,
+        label: String,
+        read: fn(&AppConfig) -> bool,
+        set: fn(bool) -> AppCommand,
+    ) -> El {
+        let control = Switch::new(read(config))
+            .key(key)
+            .control_size(ControlSize::Small)
+            .label(label.clone())
+            .hide_label()
+            .on_toggle_tx(move |s: &mut RuneShellState, tx: &mut Tx| {
+                let next = !read(&s.controller.state.config);
+                s.dispatch_cmd(set(next), tx);
+            })
+            .build(k);
+        settings_row(k, None, label, control)
+    }
+
     fn settings_described_row(
         k: &Kit,
         leading_icon: Option<&'static Icon>,
@@ -2204,18 +2418,6 @@ pub mod native {
             })
             .build(k);
 
-        let wrap_label = loc.translate("settings-wrap-navigation", &[]);
-        let wrap_control = Switch::new(ctrl.state.config.wrap_navigation)
-            .key("settings-wrap")
-            .control_size(ControlSize::Small)
-            .label(wrap_label.clone())
-            .hide_label()
-            .on_toggle_tx(|s: &mut RuneShellState, tx: &mut Tx| {
-                let next = !s.controller.state.config.wrap_navigation;
-                s.dispatch_cmd(AppCommand::SetWrapNavigation(next), tx);
-            })
-            .build(k);
-
         let current_quality = ctrl.state.config.jpeg_save_quality;
         let quality_idx = JPEG_QUALITY_PRESETS
             .iter()
@@ -2358,7 +2560,30 @@ pub mod native {
                 t,
                 loc.translate("settings-behavior", &[]),
                 vec![
-                    settings_row(k, None, wrap_label, wrap_control),
+                    settings_switch_row(
+                        k,
+                        &ctrl.state.config,
+                        "settings-single-instance",
+                        loc.translate("settings-single-instance", &[]),
+                        |c| c.single_instance,
+                        AppCommand::SetSingleInstance,
+                    ),
+                    settings_switch_row(
+                        k,
+                        &ctrl.state.config,
+                        "settings-wrap",
+                        loc.translate("settings-wrap-navigation", &[]),
+                        |c| c.wrap_navigation,
+                        AppCommand::SetWrapNavigation,
+                    ),
+                    settings_switch_row(
+                        k,
+                        &ctrl.state.config,
+                        "settings-animate-zoom",
+                        loc.translate("settings-animate-zoom", &[]),
+                        |c| c.animate_zoom,
+                        AppCommand::SetAnimateZoom,
+                    ),
                     settings_row(
                         k,
                         None,
@@ -2929,8 +3154,10 @@ pub mod native {
                     return;
                 }
                 if s.controller.state.is_crop_mode {
-                    if let Some((left, top, draw_w, draw_h, _)) =
-                        compute_viewport_image_rect(s, d.w.max(1.0), d.h.max(1.0), tx.scale())
+                    let (window, dpi) = ([d.w.max(1.0), d.h.max(1.0)], tx.scale());
+                    if let Some((left, top, draw_w, draw_h, _)) = s
+                        .zoom_on_screen(window, dpi)
+                        .and_then(|view| compute_viewport_image_rect(s, view, window, dpi))
                     {
                         let x0 = ((d.start_x.min(d.x) - left) / draw_w).clamp(0.0, 1.0);
                         let y0 = ((d.start_y.min(d.y) - top) / draw_h).clamp(0.0, 1.0);
@@ -2972,39 +3199,42 @@ pub mod native {
                         s.drag_last_delta = [0.0, 0.0];
                     }
                 }
-            })
-            .on_pointer_move_local(|s: &mut RuneShellState, _p, tx: &mut Tx| {
-                if !s.controller.state.is_fullscreen {
-                    tx.live_only();
-                    return;
-                }
-                if s.controller.state.chrome_visible && s.controller.state.chrome_idle_ms < 250 {
-                    s.controller.state.chrome_idle_ms = 0;
-                    tx.live_only();
-                    return;
-                }
-                s.dispatch_cmd(AppCommand::PointerMoved, tx);
             });
 
         if has_media || ctrl.state.preview.is_some() {
-            if let Some((left, top, draw_w, draw_h, nearest)) =
-                compute_viewport_image_rect(state, vp_w, vp_h, dpi_scale)
+            let window = [vp_w, vp_h];
+            if let Some((left, top, draw_w, draw_h, nearest)) = state
+                .zoom_on_screen(window, dpi_scale)
+                .and_then(|view| compute_viewport_image_rect(state, view, window, dpi_scale))
             {
                 let filter = if nearest {
                     ImageFilter::Nearest
                 } else {
                     ImageFilter::Linear
                 };
-                if let Some(tiles) = state.tiles.as_ref().filter(|t| t.ready()) {
-                    viewport = tiles.draw(viewport, [left, top, draw_w, draw_h], filter);
-                } else {
-                    viewport = viewport.child(
+                // `step_zoom` moves the picture, so Rune's own transitions must not run on top.
+                let mut picture = el()
+                    .key("rv-picture")
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .instant_changes();
+                let rect = [left, top, draw_w, draw_h];
+                let tiles = state
+                    .tiles
+                    .as_ref()
+                    .map_or_else(Vec::new, |t| t.draw(rect, window, dpi_scale, filter));
+                if tiles.is_empty() {
+                    picture = picture.child(
                         el().key("rv-image")
                             .absolute(left, top)
                             .size(draw_w, draw_h)
                             .pixels(&state.display_pixels)
                             .image_filter(filter),
                     );
+                }
+                for tile in tiles {
+                    picture = picture.child(tile);
                 }
 
                 if ctrl.state.is_crop_mode {
@@ -3025,28 +3255,29 @@ pub mod native {
                     let left_w = (cx - left).max(0.0);
                     let right_w = ((left + draw_w) - (cx + cw)).max(0.0);
                     if top_h > 0.5 {
-                        viewport = viewport
-                            .child(el().absolute(left, top).size(draw_w, top_h).fill(scrim));
+                        picture =
+                            picture.child(el().absolute(left, top).size(draw_w, top_h).fill(scrim));
                     }
                     if bot_h > 0.5 {
-                        viewport = viewport
+                        picture = picture
                             .child(el().absolute(left, cy + ch).size(draw_w, bot_h).fill(scrim));
                     }
                     if left_w > 0.5 {
-                        viewport =
-                            viewport.child(el().absolute(left, cy).size(left_w, ch).fill(scrim));
+                        picture =
+                            picture.child(el().absolute(left, cy).size(left_w, ch).fill(scrim));
                     }
                     if right_w > 0.5 {
-                        viewport = viewport
-                            .child(el().absolute(cx + cw, cy).size(right_w, ch).fill(scrim));
+                        picture =
+                            picture.child(el().absolute(cx + cw, cy).size(right_w, ch).fill(scrim));
                     }
-                    viewport = viewport.child(
+                    picture = picture.child(
                         el().key("rv-crop-overlay")
                             .absolute(cx, cy)
                             .size(cw, ch)
                             .border(2.0, t.accent),
                     );
                 }
+                viewport = viewport.child(picture);
             }
         } else {
             let emblem = row()
@@ -3119,7 +3350,7 @@ pub mod native {
             .min_w(0.0)
             .min_h(0.0)
             .child(viewport);
-        if ctrl.state.video_transport.is_some() {
+        if show_chrome && ctrl.state.video_transport.is_some() {
             viewport_col = viewport_col.child(build_video_transport_bar(state, t));
         }
 
@@ -3504,6 +3735,20 @@ pub mod native {
                     active: vid.muted,
                     disabled: false,
                     cmd: AppCommand::VideoToggleMute,
+                },
+            ))
+            .child(tool_icon_btn(
+                k,
+                ToolIconSpec {
+                    key: "vid-loop",
+                    glyph: &icons::REPEAT,
+                    tooltip: loc.translate("action-loop", &[]),
+                    shortcut: None,
+                    size: ControlSize::Small,
+                    variant: IconButtonVariant::Ghost,
+                    active: vid.looping,
+                    disabled: false,
+                    cmd: AppCommand::VideoToggleLoop,
                 },
             ))
             .child(pill_btn(
@@ -3997,7 +4242,7 @@ pub mod native {
         };
         use rv_i18n::FluentLocalizer;
         use rv_platform::{FsDirectoryNavigator, MockPlatformShell};
-        use rv_store::{AppConfig, SqliteFavoritesRepo};
+        use rv_store::SqliteFavoritesRepo;
         use tempfile::tempdir;
 
         fn write_png(reg: &CodecRegistry, path: &std::path::Path, w: u32, h: u32, color: [u8; 4]) {
@@ -4034,6 +4279,377 @@ pub mod native {
                 )
                 .unwrap();
             std::fs::write(path, bytes).unwrap();
+        }
+
+        /// Opens any file as the same silent clip, so no test needs a video file or libmpv.
+        fn clip_codecs() -> Arc<CodecRegistry> {
+            let mut reg = CodecRegistry::with_defaults();
+            reg.register_video_decoder(Arc::new(rv_codecs::SyntheticTestVideoDecoder::default()));
+            Arc::new(reg)
+        }
+
+        /// A window on screen that shows `file`.
+        fn open_window(
+            config: AppConfig,
+            codecs: Arc<CodecRegistry>,
+            file: &Path,
+        ) -> rune::Runtime<RuneShellState> {
+            let repo = Arc::new(SqliteFavoritesRepo::open_in_memory().unwrap());
+            let (renderer, frame) = RunePixelsRenderer::new();
+            let mut ctrl = SessionController::new(
+                config,
+                codecs.clone(),
+                Box::new(FsDirectoryNavigator::new()),
+                repo.clone(),
+                Arc::new(MockPlatformShell::new(false)),
+                Box::new(FluentLocalizer::new(Some("en-US")).unwrap()),
+                Box::new(renderer),
+                None,
+            );
+            ctrl.dispatch(AppCommand::OpenPath(file.into()));
+            let mut rt = build_app(ctrl, frame, codecs, repo)
+                .headless_runtime((1360., 840.), Env::new(true, 1.));
+            rt.frame(0.);
+            rt
+        }
+
+        #[test]
+        fn repeat_button_and_new_switches_work() {
+            let dir = tempdir().unwrap();
+            let video = dir.path().join("clip.mp4");
+            std::fs::write(&video, b"synthetic").unwrap();
+            let mut rt = open_window(AppConfig::default(), clip_codecs(), &video);
+
+            let looping = |rt: &rune::Runtime<RuneShellState>| {
+                let st = &rt.state.controller.state;
+                let v = st.video_transport.as_ref().unwrap();
+                (v.looping, st.config.video_loop)
+            };
+            assert_eq!(looping(&rt), (false, false));
+            rt.click("vid-loop");
+            rt.frame(0.1);
+            assert_eq!(looping(&rt), (true, true));
+            rt.click("vid-loop");
+            rt.frame(0.1);
+            assert_eq!(looping(&rt), (false, false));
+
+            rt.click("btn-settings");
+            rt.frame(0.1);
+            rt.frame(0.5);
+            let mut turn_off = |key: &str, read: fn(&AppConfig) -> bool| {
+                assert!(read(&rt.state.controller.state.config), "{key}");
+                rt.click(key);
+                rt.frame(0.1);
+                assert!(!read(&rt.state.controller.state.config), "{key}");
+            };
+            turn_off("settings-single-instance", |c| c.single_instance);
+            turn_off("settings-animate-zoom", |c| c.animate_zoom);
+        }
+
+        #[test]
+        fn later_starts_open_their_file_in_this_window() {
+            let dir = tempdir().unwrap();
+            let codecs = clip_codecs();
+            let first = dir.path().join("first.png");
+            let second = dir.path().join("second.png");
+            for file in [&first, &second] {
+                write_png(&codecs, file, 640, 480, [9, 9, 9, 255]);
+            }
+            std::fs::write(dir.path().join("clip.mp4"), b"synthetic").unwrap();
+            let config = AppConfig {
+                confirm_delete: true,
+                ..Default::default()
+            };
+            let mut rt = open_window(config, codecs, &first);
+            let start = |rt: &mut rune::Runtime<RuneShellState>, args: &[&str]| {
+                let args = args.iter().map(Into::into).collect();
+                rt.update(|s, _| s.receive(LaunchArgs::new(args, Some(dir.path().into()))));
+                rt.frame(0.1);
+            };
+            let shown = |rt: &rune::Runtime<RuneShellState>| {
+                rt.state.controller.state.active_path.clone().unwrap()
+            };
+
+            start(&mut rt, &[]);
+            assert_eq!(shown(&rt), first);
+            rt.state.is_settings_open = true;
+            start(&mut rt, &["second.png"]);
+            assert_eq!(shown(&rt), second);
+            assert!(!rt.state.is_settings_open);
+
+            // The open picture comes back from the library with its edits and zoom.
+            let c = &mut rt.state.controller;
+            c.dispatch(AppCommand::RotateRight);
+            c.dispatch(AppCommand::ToggleZoomFitOrActual);
+            let zoom = c.state.zoom;
+            c.dispatch(AppCommand::SwitchMode(AppMode::Library));
+            start(&mut rt, &[second.to_str().unwrap()]);
+            let st = &rt.state.controller.state;
+            assert!(st.mode == AppMode::Viewer && st.edit_stack.is_dirty() && st.zoom == zoom);
+            assert!(!st.guard.is_prompt_open());
+
+            // Another file waits for the open question, then asks about the edits.
+            rt.state
+                .controller
+                .dispatch(AppCommand::RequestDeleteCurrent);
+            start(&mut rt, &["first.png"]);
+            assert!(rt.state.controller.state.confirming_delete);
+            assert!(!rt.state.controller.state.guard.is_prompt_open());
+            rt.frame(0.5);
+            rt.click("cancel-delete");
+            rt.frame(0.1);
+            assert!(rt.state.controller.state.guard.is_prompt_open());
+            assert_eq!(shown(&rt), second);
+            rt.state
+                .controller
+                .dispatch(AppCommand::ResolveUnsavedGuard(
+                    UnsavedDecision::DiscardChanges,
+                ));
+            assert_eq!(shown(&rt), first);
+
+            // A video that is already open plays on.
+            start(&mut rt, &["clip.mp4"]);
+            let c = &mut rt.state.controller;
+            c.dispatch(AppCommand::VideoSeekMs(3_000));
+            c.dispatch(AppCommand::VideoTogglePlay);
+            start(&mut rt, &["clip.mp4"]);
+            let v = rt.state.controller.state.video_transport.as_ref().unwrap();
+            assert!(v.playing && v.position_ms == 3_000);
+
+            start(&mut rt, &["."]);
+            assert_eq!(rt.state.controller.state.mode, AppMode::Library);
+            start(&mut rt, &["second.png"]);
+            assert_eq!(rt.state.controller.state.mode, AppMode::Viewer);
+            assert_eq!(shown(&rt), second);
+        }
+
+        /// Two real processes, but no window.
+        #[cfg(windows)]
+        #[test]
+        fn a_second_process_hands_its_start_to_the_first() {
+            const FOLDER: &str = "RV_TEST_INSTANCE";
+            const THIS_TEST: &str =
+                "rune_compat::native::tests::a_second_process_hands_its_start_to_the_first";
+            if let Some(folder) = std::env::var_os(FOLDER) {
+                assert!(running_window_takes_over(Path::new(&folder)));
+                return;
+            }
+            let dir = tempdir().unwrap();
+            assert!(!running_window_takes_over(dir.path()));
+            let start = |folder: &Path| {
+                std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", THIS_TEST])
+                    .env(FOLDER, folder)
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap()
+            };
+            let mut second = start(dir.path());
+            let mut other_edition = start(&dir.path().join("portable"));
+            assert!(second.wait().unwrap().success());
+            assert!(!other_edition.wait().unwrap().success());
+        }
+
+        fn press(rt: &mut rune::Runtime<RuneShellState>, key: &str) {
+            rt.key(KeyEvent {
+                key: Key::Text(key.into()),
+                mods: Mods::NONE,
+            });
+            rt.frame(0.);
+        }
+
+        #[test]
+        fn zooming_glides_around_the_cursor_unless_switched_off() {
+            let dir = tempdir().unwrap();
+            let codecs = clip_codecs();
+            let (photo, next) = (dir.path().join("a.png"), dir.path().join("b.png"));
+            for file in [&photo, &next] {
+                write_png(&codecs, file, 400, 300, [9, 9, 9, 255]);
+            }
+            let mut rt = open_window(AppConfig::default(), codecs.clone(), &photo);
+            rt.frame(0.5);
+            let rect = |rt: &rune::Runtime<RuneShellState>| rt.presented("rv-image").unwrap().0;
+            let start = rect(&rt);
+            assert_eq!(start[2..], [400., 300.]);
+
+            // The pixel under the cursor stays there while the picture grows.
+            let cursor = [start[0] + 100., start[1] + 75.];
+            let wheel = |dy: f32| WheelEvent::new(0., dy).at(cursor[0], cursor[1]);
+            rt.wheel_event(wheel(-60.));
+            rt.frame(0.);
+            let mut width = 400.;
+            for _ in 0..2 {
+                rt.frame(0.05);
+                let [x, y, w, h] = rect(&rt);
+                assert!(w > width && w < 460., "{w}");
+                assert!(((cursor[0] - x) / w - 0.25).abs() < 2e-3);
+                assert!(((cursor[1] - y) / h - 0.25).abs() < 2e-3);
+                width = w;
+            }
+            rt.frame(0.05);
+            assert!((rect(&rt)[2] - 460.).abs() < 0.1);
+            assert!(rt.state.zoom_motion.is_none());
+
+            // A touchpad sends a little in every frame, which must not hold the picture back.
+            for _ in 0..10 {
+                rt.wheel_event(wheel(-6.));
+                rt.frame(0.016);
+            }
+            let w = rect(&rt)[2];
+            assert!(w > 495. && w < 529., "{w}");
+
+            // Panning on the way counts.
+            rt.frame(0.2);
+            let before = rect(&rt);
+            press(&mut rt, "0");
+            rt.frame(0.05);
+            rt.update(|s, tx| s.dispatch_cmd(AppCommand::PanBy { dx: 0.1, dy: 0. }, tx));
+            assert!(rt.state.zoom_motion.is_some());
+            rt.frame(0.1);
+            let area = rt.presented("rv-viewport").unwrap().0;
+            assert!((rect(&rt)[0] - start[0] - 0.1 * area[2]).abs() < 1.);
+            assert!(before[2] > 528. && rect(&rt)[2] == 400.);
+
+            // Neither the next picture nor its preview inherits the zoom.
+            let zoom_in = |rt: &mut rune::Runtime<RuneShellState>| {
+                press(rt, "1");
+                press(rt, "+");
+                assert!(rt.state.zoom_motion.is_some());
+            };
+            zoom_in(&mut rt);
+            let Ok(MediaContent::Still(preview)) = codecs.decode_file(&next) else {
+                panic!("b.png is a still picture");
+            };
+            rt.update(|s, _| {
+                s.controller.state.zoom.reset_fit();
+                s.controller.state.preview = Some(preview);
+            });
+            rt.frame(0.);
+            assert_eq!(rect(&rt), start);
+            rt.update(|s, _| s.controller.state.preview = None);
+            zoom_in(&mut rt);
+            rt.update(|s, tx| s.dispatch_cmd(AppCommand::NextImage, tx));
+            rt.frame(0.);
+            assert_eq!(rect(&rt), start);
+
+            rt.state.controller.state.config.animate_zoom = false;
+            press(&mut rt, "+");
+            assert_eq!(rect(&rt)[2], 500.);
+        }
+
+        #[test]
+        fn large_pictures_zoom_without_gaps_between_overview_and_tiles() {
+            let dir = tempdir().unwrap();
+            let codecs = clip_codecs();
+            let photo = dir.path().join("wide.png");
+            write_png(&codecs, &photo, 5000, 40, [9, 9, 9, 255]);
+            let mut rt = open_window(AppConfig::default(), codecs, &photo);
+            rt.frame(0.5);
+            let area = rt.presented("rv-viewport").unwrap().0;
+            // Returns the width of the picture if only the overview shows, or checks the tiles.
+            let overview = |rt: &rune::Runtime<RuneShellState>| {
+                if let Some(([x, _, w, _], _)) = rt.presented("rv-image") {
+                    assert!(x <= area[0] + 0.5 && x + w >= area[0] + area[2] - 0.5);
+                    return Some(w);
+                }
+                let tiles: Vec<_> = (0..5)
+                    .filter_map(|col| rt.presented(&format!("tile-{col}-0")))
+                    .map(|([x, _, w, _], _)| (x, x + w))
+                    .collect();
+                assert!(tiles[0].0 <= area[0] + 0.5);
+                assert!(tiles[tiles.len() - 1].1 >= area[0] + area[2] - 0.5);
+                None
+            };
+            assert!(overview(&rt).unwrap() <= area[2] + 0.5);
+
+            // Time stands still until the tiles for the whole zoom are loaded.
+            press(&mut rt, "1");
+            let waited = std::time::Instant::now();
+            while rt.state.tiles.as_ref().unwrap().resident.len() < 3 {
+                assert!(waited.elapsed() < Duration::from_secs(10));
+                std::thread::sleep(Duration::from_millis(1));
+                rt.update(|s, _| {
+                    s.update_tiles();
+                });
+            }
+            for key in ["1", "0"] {
+                if key == "0" {
+                    press(&mut rt, key);
+                }
+                let (mut with_tiles, mut wide_overview) = (false, false);
+                while rt.state.zoom_motion.is_some() {
+                    rt.frame(0.002);
+                    match overview(&rt) {
+                        Some(w) => wide_overview |= w > 2048.,
+                        None => with_tiles = true,
+                    }
+                }
+                assert!(with_tiles && wide_overview, "{key}");
+            }
+            assert!(overview(&rt).unwrap() <= area[2] + 0.5);
+        }
+
+        #[test]
+        fn videos_fill_the_window_and_their_bar_hides_in_fullscreen() {
+            let dir = tempdir().unwrap();
+            let video = dir.path().join("clip.mp4");
+            std::fs::write(&video, b"synthetic").unwrap();
+            let codecs = clip_codecs();
+            let mut rt = open_window(AppConfig::default(), codecs.clone(), &video);
+            let rect = |rt: &rune::Runtime<RuneShellState>, key: &str| rt.presented(key).unwrap().0;
+            let center = |r: [f32; 4]| (r[0] + r[2] / 2., r[1] + r[3] / 2.);
+
+            // 16 × 12 pixels grow until one side fills the window, up to 3200 %.
+            let (image, area) = (rect(&rt, "rv-image"), rect(&rt, "rv-viewport"));
+            let fit = (area[2] / 16.).min(area[3] / 12.).min(32.);
+            assert!((image[2] - 16. * fit).abs() < 1., "{image:?} in {area:?}");
+
+            rt.key(KeyEvent {
+                key: Key::Function(11),
+                mods: Mods::NONE,
+            });
+            rt.frame(0.1);
+            rt.frame(0.5);
+            let with_bar = rect(&rt, "rv-viewport");
+            assert!(rt.presented("rv-video-bar-wrap").is_some());
+            rt.frame(3.);
+            rt.frame(0.5);
+            assert!(rt.presented("rv-video-bar-wrap").is_none());
+            assert_eq!(rect(&rt, "rv-viewport"), [0., 0., 1360., 840.]);
+
+            rt.pointer_move(600., 300.);
+            rt.frame(0.1);
+            rt.frame(0.5);
+            assert_eq!(rect(&rt, "rv-viewport"), with_bar);
+
+            // Moving over the bar, resting on it and holding the timeline all keep it.
+            let (x, y) = center(rect(&rt, "vid-scrub"));
+            rt.pointer_move(x, y);
+            for _ in 0..4 {
+                rt.frame(1.);
+                rt.pointer_move(x, y);
+            }
+            for _ in 0..4 {
+                rt.frame(1.);
+            }
+            rt.pointer_down(x, y);
+            for _ in 0..4 {
+                rt.frame(1.);
+            }
+            assert!(rt.presented("rv-video-bar-wrap").is_some());
+            rt.pointer_up(x, y);
+            rt.pointer_move(x, 300.);
+            rt.frame(1.);
+            rt.frame(3.);
+            rt.frame(0.5);
+            assert!(rt.presented("rv-video-bar-wrap").is_none());
+
+            let picture = dir.path().join("small.png");
+            write_png(&codecs, &picture, 16, 12, [9, 9, 9, 255]);
+            let mut rt = open_window(AppConfig::default(), codecs, &picture);
+            rt.frame(0.1);
+            assert_eq!(rect(&rt, "rv-image")[2], 16.);
         }
 
         #[test]
@@ -4354,6 +4970,15 @@ pub mod native {
                 rt.click("btn-settings");
                 rt.frame(4.5);
                 rt.frame(5.);
+                // The smallest window shows the associations after scrolling down.
+                let dialog = rt.presented("settings-dialog").unwrap().0;
+                rt.wheel(
+                    dialog[0] + dialog[2] / 2.,
+                    dialog[1] + dialog[3] / 2.,
+                    -400.,
+                );
+                rt.frame(0.1);
+                rt.frame(1.);
                 rt.click("btn-settings-associations");
                 settle(rt.state.offers.as_mut().unwrap(), None);
                 assert!(api.take().contains(&"settings".to_string()));
@@ -4364,7 +4989,7 @@ pub mod native {
         fn headless_studio_layout_fits_min_size_across_locales_and_reacts_to_os_accent() {
             let dir = tempdir().unwrap();
             let codecs = Arc::new(CodecRegistry::with_defaults());
-            let p1 = dir.path().join("studio_sample.png");
+            let p1 = dir.path().join(format!("{}.png", "long name ".repeat(12)));
             write_png(&codecs, &p1, 64, 48, [120, 180, 240, 255]);
 
             for locale in ["en-US", "fr-FR", "de-DE"] {
@@ -4400,6 +5025,10 @@ pub mod native {
                     .expect("rv-titlebar should be mounted")
                     .0;
                 assert!((titlebar[3] - 40.0).abs() <= 1.0);
+                // The long file name gives way, not the version: one line, about six digits wide.
+                let version = rt.presented("titlebar-version").unwrap().0;
+                assert!(version[2] > 28. && version[3] < 24., "{version:?}");
+                assert!(version[0] + version[2] < 250., "{version:?}");
 
                 let mode_pill = rt.presented("rv-mode-pill").unwrap().0;
                 let center = rt.presented("rv-toolbar-center").unwrap().0;

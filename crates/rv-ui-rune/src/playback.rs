@@ -2,15 +2,17 @@
 //! the client handle. The scoped renderer owns the render context until exit.
 #![allow(unsafe_code)]
 use libloading::Library;
-use rv_app::VideoTransportState;
-use rv_domain::{AppError, DomainResult, VideoDecoder, VideoFrameYuv, VideoTrackInfo};
+use rv_app::{resume_point, VideoTransportState};
+use rv_domain::{
+    AppError, DomainResult, PlaybackPositions, VideoDecoder, VideoFrameYuv, VideoTrackInfo,
+};
 use std::{
     ffi::{c_char, c_void, CStr, CString},
-    path::Path,
+    path::{Path, PathBuf},
     ptr,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex, OnceLock,
+        mpsc, Arc, Mutex, OnceLock,
     },
     thread,
     time::{Duration, Instant},
@@ -68,13 +70,63 @@ render_context_render:(Handle,*mut Param)->i32,
 render_context_free:(Handle)->()
 }
 
+/// The file is open. The first frame may take a while if playback starts late in the video.
+const FILE_LOADED: i32 = 8;
+/// Follows the first decoded frame. FILE_LOADED is too early for display dimensions, rotation and
+/// audio stream parameters.
+const PLAYBACK_RESTART: i32 = 21;
+
 struct Client {
     api: &'static Api,
     h: Handle,
 }
 
 #[test]
-#[ignore = "requires libmpv 2 and RV_TEST_VIDEO pointing at a three-second 320x240 fixture with audio"]
+fn bookmarks_know_where_to_start_and_what_to_keep() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clip.mp4");
+    std::fs::write(&path, b"synthetic").unwrap();
+    let mut decoder = rv_codecs::SyntheticTestVideoDecoder::default();
+    decoder.track.duration_ms = 60_000;
+    let mut v = VideoTransportState::new(decoder.track.clone(), 50, false);
+    let mut registry = rv_codecs::CodecRegistry::with_defaults();
+    registry.register_video_decoder(Arc::new(decoder));
+    let mut media = registry.decode_file(&path).unwrap();
+
+    let repo = Arc::new(rv_store::SqliteFavoritesRepo::open_in_memory().unwrap());
+    let bookmark =
+        |media: &_, v: &_| Bookmark::new(media, v, Some(repo.clone()), mpsc::channel().0);
+    let saved = || repo.playback_position(&path).unwrap();
+
+    assert_eq!(bookmark(&media, &v).start(), None);
+    bookmark(&media, &v).save(20_000);
+    assert_eq!(saved(), Some(20_000));
+    assert_eq!(bookmark(&media, &v).start(), Some(20_000));
+    v.position_ms = 1_000;
+    assert_eq!(bookmark(&media, &v).start(), Some(1_000));
+    v.position_ms = 0;
+    // The file was replaced by a shorter video.
+    v.track.duration_ms = 21_000;
+    assert_eq!(bookmark(&media, &v).start(), None);
+    v.track.duration_ms = 60_000;
+
+    // A GIF that the video player shows neither uses a saved position nor saves one.
+    let format = |media: &mut rv_domain::MediaContent, format| match media {
+        rv_domain::MediaContent::Video { metadata, .. } => metadata.format = format,
+        _ => unreachable!(),
+    };
+    format(&mut media, rv_domain::ImageFormatKind::Gif);
+    assert_eq!(bookmark(&media, &v).start(), None);
+    bookmark(&media, &v).save(30_000);
+    assert_eq!(saved(), Some(20_000));
+
+    format(&mut media, rv_domain::ImageFormatKind::Video);
+    bookmark(&media, &v).save(58_000);
+    assert_eq!(saved(), None);
+}
+
+#[test]
+#[ignore = "requires libmpv 2 and RV_TEST_VIDEO pointing at a 20-second 320x240 fixture with audio"]
 fn native_playback() {
     let path = std::path::PathBuf::from(std::env::var_os("RV_TEST_VIDEO").unwrap());
     let track = Probe.probe(&path).unwrap();
@@ -86,64 +138,108 @@ fn native_playback() {
     let card = poster(&media, 160).unwrap();
     assert_eq!((card.width, card.height), (160, 120));
     assert!(card.rgba.as_chunks::<4>().0.iter().any(|p| p[0] != p[1]));
-    let mut v = VideoTransportState::new(track.clone(), 50, true);
-    let s = Shared {
-        output: Mutex::default(),
-        controls: Mutex::new((&v).into()),
-        stop: AtomicBool::new(false),
-        wake: Arc::new(|| {}),
+
+    let repo = Arc::new(rv_store::SqliteFavoritesRepo::open_in_memory().unwrap());
+    let start = |media: &Arc<rv_domain::MediaContent>, v: &VideoTransportState| {
+        Player::start(media.clone(), v, Some(repo.clone()), Arc::new(|| {}))
     };
-    thread::scope(|scope| {
-        let worker = scope.spawn(|| play(&s, &path, &track));
-        struct Stop<'a>(&'a AtomicBool);
-        impl Drop for Stop<'_> {
-            fn drop(&mut self) {
-                self.0.store(true, Ordering::Release);
+    let saved = || repo.playback_position(&path).unwrap();
+    let pause = |ms| thread::sleep(Duration::from_millis(ms));
+    // Waits for a frame and an output that `done` accepts. Returns all positions up to there.
+    fn wait(player: &Player, done: impl Fn(&Output) -> bool) -> Vec<u64> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let (mut positions, mut drawn) = (Vec::new(), false);
+        loop {
+            let out = player.take();
+            assert_eq!(out.error, None);
+            if let Some(frame) = &out.frame {
+                assert_eq!(frame.len(), 320 * 240 * 4);
+                assert!(frame.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+                assert!(frame.as_chunks::<4>().0.iter().any(|p| p[0] != p[1]));
+                drawn = true;
             }
-        }
-        let _stop = Stop(&s.stop);
-        let wait = |min| {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            loop {
-                if worker.is_finished() {
-                    return false;
-                }
-                let mut out = s.output.lock().unwrap();
-                if out.position.is_some_and(|p| p >= min) && out.frame.is_some() {
-                    let frame = out.frame.take().unwrap();
-                    assert_eq!(frame.len(), 320 * 240 * 4);
-                    assert!(frame.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
-                    assert!(frame.as_chunks::<4>().0.iter().any(|p| p[0] != p[1]));
-                    return true;
-                }
-                drop(out);
-                if Instant::now() > deadline {
-                    return false;
-                }
-                thread::sleep(Duration::from_millis(10));
+            positions.extend(out.position);
+            if drawn && done(&out) {
+                return positions;
             }
-        };
-        let started = wait(120);
-        if started {
-            v.playing = false;
-            v.set_volume(70);
-            *s.controls.lock().unwrap() = Controls {
-                seek: Some(1500),
-                ..(&v).into()
-            };
-            assert!(wait(1400));
-            thread::sleep(Duration::from_millis(100));
-            assert!(s.output.lock().unwrap().position.unwrap() < 1600);
-            v.playing = true;
-            v.speed = rv_domain::PlaybackSpeed::Double;
-            *s.controls.lock().unwrap() = (&v).into();
-            assert!(wait(1900));
+            assert!(Instant::now() < deadline, "{positions:?}");
+            thread::sleep(Duration::from_millis(5));
         }
-        s.stop.store(true, Ordering::Release);
-        worker.thread().unpark();
-        worker.join().unwrap().unwrap();
-        assert!(started);
+    }
+    let after = |min| move |out: &Output| out.position.is_some_and(|ms| ms >= min);
+
+    // A saved position is where the first frame comes from, also if nobody waits for it.
+    repo.set_playback_position(&path, Some(8_000)).unwrap();
+    let media = Arc::new(media);
+    let mut v = VideoTransportState::new(track.clone(), 50, true);
+    start(&media, &v).finish();
+    pause(1_000);
+    assert_eq!(saved(), Some(8_000));
+    let player = start(&media, &v);
+    let positions = wait(&player, after(8_200));
+    assert!(
+        positions.iter().all(|ms| (7_950..9_500).contains(ms)),
+        "{positions:?}"
+    );
+
+    let seek = |v: &mut VideoTransportState, ms| {
+        v.position_ms = ms;
+        player.sync(v, true);
+    };
+    v.playing = false;
+    v.set_volume(70);
+    seek(&mut v, 1_500);
+    wait(&player, |out| {
+        out.position.is_some_and(|ms| (1_400..1_600).contains(&ms))
     });
+    pause(100);
+    assert!(player.take().position.unwrap() < 1_600);
+    v.playing = true;
+    v.speed = rv_domain::PlaybackSpeed::Double;
+    player.sync(&v, false);
+    wait(&player, after(1_900));
+
+    // Repeating goes back to the beginning, not to where playback started.
+    v.looping = true;
+    seek(&mut v, track.duration_ms - 500);
+    wait(&player, after(track.duration_ms - 600));
+    wait(&player, |out| {
+        assert!(!out.ended);
+        out.position.is_some_and(|ms| ms < 2_000)
+    });
+
+    // The end is reported once. It forgets the position, until someone goes back.
+    v.looping = false;
+    seek(&mut v, track.duration_ms - 500);
+    wait(&player, |out| out.ended);
+    assert_eq!(saved(), None);
+    pause(100);
+    let out = player.take();
+    assert!(out.position.is_none() && !out.ended);
+    v.playing = false;
+    seek(&mut v, 10_000);
+    wait(&player, after(9_900));
+    player.finish();
+    assert!(saved().is_some_and(|ms| (9_900..10_100).contains(&ms)));
+
+    // The position on screen beats the saved one.
+    v.position_ms = 12_000;
+    let player = start(&media, &v);
+    let positions = wait(&player, after(11_950));
+    assert!(positions.iter().all(|ms| *ms >= 11_950), "{positions:?}");
+    drop(player);
+
+    // This is how GIFs arrive that are too large to decode. They start from the beginning.
+    let dir = tempfile::tempdir().unwrap();
+    let gif = dir.path().join("clip.gif");
+    std::fs::copy(&path, &gif).unwrap();
+    repo.set_playback_position(&gif, Some(8_000)).unwrap();
+    let media = Arc::new(registry.decode_file(&gif).unwrap());
+    assert!(!media.is_video());
+    let player = start(&media, &VideoTransportState::new(track, 50, true));
+    let positions = wait(&player, after(100));
+    assert!(positions[0] < 1_000, "{positions:?}");
+    player.finish();
 }
 impl Drop for Client {
     fn drop(&mut self) {
@@ -213,7 +309,7 @@ impl Client {
         // mpv_event starts with mpv_event_id. Read it before the next wait.
         unsafe { *(self.api.wait_event)(self.h, timeout) }
     }
-    fn open(&self, path: &Path) -> Result<()> {
+    fn open(&self, path: &Path, ready: i32) -> Result<()> {
         let absolute = std::path::absolute(path).map_err(|e| e.to_string())?;
         let path = CString::new(absolute.to_str().ok_or("Unsupported video path")?)
             .map_err(|e| e.to_string())?;
@@ -221,10 +317,8 @@ impl Client {
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(10) {
             match self.event(0.05) {
-                // PLAYBACK_RESTART follows the first decoded frame. FILE_LOADED is too
-                // early for display dimensions, rotation and audio stream parameters.
-                21 => return Ok(()),
                 1 | 7 => return Err("Video load failed".into()),
+                event if event == ready => return Ok(()),
                 _ => {}
             }
         }
@@ -245,7 +339,7 @@ impl VideoDecoder for Probe {
             reason,
         };
         let c = Client::new(true).map_err(error)?;
-        c.open(path).map_err(error)?;
+        c.open(path, PLAYBACK_RESTART).map_err(error)?;
         let width = c.number(c"dwidth").unwrap_or_default() as u32;
         let height = c.number(c"dheight").unwrap_or_default() as u32;
         if width == 0 || height == 0 || u64::from(width) * u64::from(height) > 64_000_000 {
@@ -283,6 +377,7 @@ struct Controls {
     volume: u8,
     muted: bool,
     speed: f32,
+    looping: bool,
     seek: Option<u64>,
 }
 impl From<&VideoTransportState> for Controls {
@@ -292,6 +387,7 @@ impl From<&VideoTransportState> for Controls {
             volume: v.volume_pct,
             muted: v.muted,
             speed: v.speed.multiplier(),
+            looping: v.looping,
             seek: None,
         }
     }
@@ -302,8 +398,56 @@ struct Shared {
     stop: AtomicBool,
     wake: Wake,
 }
+/// Where a video starts, and where its position is kept for the next time.
+struct Bookmark {
+    path: PathBuf,
+    duration_ms: u64,
+    /// The position already on screen, for example on return from the library. It beats the saved one.
+    pending_ms: u64,
+    /// Missing for GIFs, which always start from the beginning.
+    store: Option<Arc<dyn PlaybackPositions>>,
+    /// Dropping it tells `Player::finish` that nothing is left to save.
+    _unsaved: mpsc::Sender<()>,
+}
+impl Bookmark {
+    fn new(
+        media: &rv_domain::MediaContent,
+        v: &VideoTransportState,
+        positions: Option<Arc<dyn PlaybackPositions>>,
+        unsaved: mpsc::Sender<()>,
+    ) -> Self {
+        let path = &media.metadata().unwrap().path;
+        Self {
+            // Resolved now, because the drive may be gone when the position is saved.
+            path: std::fs::canonicalize(path).unwrap_or_else(|_| path.clone()),
+            duration_ms: v.track.duration_ms,
+            pending_ms: v.position_ms,
+            store: positions.filter(|_| media.is_video()),
+            _unsaved: unsaved,
+        }
+    }
+    fn start(&self) -> Option<u64> {
+        if self.pending_ms > 0 {
+            return Some(self.pending_ms);
+        }
+        let saved = self.store.as_ref()?.playback_position(&self.path);
+        saved
+            .inspect_err(|e| tracing::warn!(error = %e, "could not read the playback position"))
+            .ok()?
+            .and_then(|ms| resume_point(ms, self.duration_ms))
+    }
+    fn save(&self, position_ms: u64) {
+        let Some(store) = &self.store else { return };
+        let point = resume_point(position_ms, self.duration_ms);
+        if let Err(e) = store.set_playback_position(&self.path, point) {
+            tracing::warn!(error = %e, "could not save the playback position");
+        }
+    }
+}
+
 pub(crate) struct Player {
     shared: Arc<Shared>,
+    saved: mpsc::Receiver<()>,
     pub media: Arc<rv_domain::MediaContent>,
 }
 impl Drop for Player {
@@ -312,20 +456,26 @@ impl Drop for Player {
     }
 }
 impl Player {
-    pub fn start(media: Arc<rv_domain::MediaContent>, v: &VideoTransportState, wake: Wake) -> Self {
+    pub fn start(
+        media: Arc<rv_domain::MediaContent>,
+        v: &VideoTransportState,
+        positions: Option<Arc<dyn PlaybackPositions>>,
+        wake: Wake,
+    ) -> Self {
         let shared = Arc::new(Shared {
             output: Mutex::default(),
             controls: Mutex::new(v.into()),
             stop: AtomicBool::new(false),
             wake,
         });
-        let info = v.track.clone();
-        let s = shared.clone();
-        let path = media.metadata().unwrap().path.clone();
+        let (unsaved, saved) = mpsc::channel();
+        let (m, v, s) = (media.clone(), v.clone(), shared.clone());
         if let Err(e) = thread::Builder::new()
             .name("rv-playback".into())
             .spawn(move || {
-                if let Err(e) = play(&s, &path, &info) {
+                let bookmark = Bookmark::new(&m, &v, positions, unsaved);
+                let path = &m.metadata().unwrap().path;
+                if let Err(e) = play(&s, path, &v.track, bookmark) {
                     s.output.lock().unwrap().error = Some(e);
                     (s.wake)();
                 }
@@ -334,7 +484,16 @@ impl Player {
             shared.output.lock().unwrap().error = Some(e.to_string());
             (shared.wake)();
         }
-        Self { shared, media }
+        Self {
+            shared,
+            saved,
+            media,
+        }
+    }
+    /// Stops playback before the app exits and gives the thread a moment to save the position.
+    pub fn finish(self) {
+        self.shared.stop.store(true, Ordering::Release);
+        let _ = self.saved.recv_timeout(Duration::from_millis(500));
     }
     pub fn sync(&self, v: &VideoTransportState, seek: bool) {
         let mut desired = self.shared.controls.lock().unwrap();
@@ -439,8 +598,8 @@ impl Context {
         Ok(())
     }
 }
-fn play(s: &Shared, path: &Path, info: &VideoTrackInfo) -> Result<()> {
-    render_session(s, info, |client| control(client, s, path))
+fn play(s: &Shared, path: &Path, info: &VideoTrackInfo, bookmark: Bookmark) -> Result<()> {
+    render_session(s, info, |client| control(client, s, path, bookmark))
 }
 
 /// Render one paused frame at card resolution. Never start the audio device.
@@ -464,7 +623,7 @@ pub fn poster(media: &rv_domain::MediaContent, side: u32) -> Option<rv_domain::D
     };
     render_session(&s, &track, |c| {
         c.set(c"audio", "no")?;
-        c.open(&metadata.path)?;
+        c.open(&metadata.path, PLAYBACK_RESTART)?;
         let deadline = Instant::now() + Duration::from_secs(2);
         while s.output.lock().unwrap().frame.is_none() && Instant::now() < deadline {
             c.event(0.01);
@@ -505,10 +664,33 @@ fn render_session(
         result
     })
 }
-fn control(c: &Client, s: &Shared, path: &Path) -> Result<()> {
-    c.open(path)?;
+fn control(c: &Client, s: &Shared, path: &Path, bookmark: Bookmark) -> Result<()> {
+    if let Some(ms) = bookmark.start() {
+        c.set(c"start", &(ms as f64 / 1000.).to_string())?;
+        s.output.lock().unwrap().position = Some(ms);
+        (s.wake)();
+    }
+    c.open(path, FILE_LOADED)?;
+    // Repeating goes back to the beginning, not to this start.
+    let _ = c.set(c"start", "none");
+    let mut position = None;
+    let result = follow(c, s, path, &bookmark, &mut position);
+    if let Some(ms) = position {
+        bookmark.save(ms);
+    }
+    result
+}
+/// Keeps mpv and the interface in step until playback stops. `unsaved` receives the last position
+/// of a video that hasn't ended.
+fn follow(
+    c: &Client,
+    s: &Shared,
+    path: &Path,
+    bookmark: &Bookmark,
+    unsaved: &mut Option<u64>,
+) -> Result<()> {
     let mut prev: Option<Controls> = None;
-    let mut ended = false;
+    let (mut started, mut ended) = (false, false);
     while !s.stop.load(Ordering::Acquire) {
         let mut ctrl = {
             let mut lock = s.controls.lock().unwrap();
@@ -520,26 +702,41 @@ fn control(c: &Client, s: &Shared, path: &Path) -> Result<()> {
             c.set(c"mute", if ctrl.muted { "yes" } else { "no" })?;
             c.set(c"volume", &ctrl.volume.to_string())?;
             c.set(c"speed", &ctrl.speed.to_string())?;
+            c.set(c"loop-file", if ctrl.looping { "inf" } else { "no" })?;
             if let Some(ms) = ctrl.seek.take() {
                 let seconds = CString::new((ms as f64 / 1000.).to_string()).unwrap();
                 c.command(&[c"seek", &seconds, c"absolute+exact"])?;
-                ended = false;
             }
             c.set(c"pause", if ctrl.playing { "no" } else { "yes" })?;
             prev = Some(ctrl);
         }
         match c.event(0.015) {
             1 | 7 => return Err("Playback stopped unexpectedly".into()),
+            PLAYBACK_RESTART => started = true,
             _ => {}
         }
-        if let Some(seconds) = c.number(c"time-pos") {
-            s.output.lock().unwrap().position = Some((seconds * 1000.) as u64);
+        // Skipping past a video before its first frame must not replace its saved position.
+        if !started {
+            continue;
         }
-        if !ended && c.string(c"eof-reached") == "yes" {
-            ended = true;
+        // Seeking back leaves the end again.
+        let at_end = c.string(c"eof-reached") == "yes";
+        if !at_end {
+            if let Some(seconds) = c.number(c"time-pos") {
+                let ms = (seconds * 1000.) as u64;
+                s.output.lock().unwrap().position = Some(ms);
+                *unsaved = Some(ms);
+            }
+        } else if !ended {
+            // A drive that disappears looks like the end too, but that video isn't finished.
+            if path.exists() {
+                *unsaved = None;
+                bookmark.save(bookmark.duration_ms);
+            }
             s.output.lock().unwrap().ended = true;
             (s.wake)();
         }
+        ended = at_end;
     }
     Ok(())
 }

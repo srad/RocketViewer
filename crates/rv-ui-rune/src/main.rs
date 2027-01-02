@@ -68,6 +68,13 @@ fn main() -> ExitCode {
     }
     let cfg_store = TomlConfigStore::new(&app_paths.config_file);
     let mut config = cfg_store.load_or_default();
+    #[cfg(feature = "rune-ui")]
+    if config.single_instance
+        && !args.needs_own_process()
+        && rune_compat::native::running_window_takes_over(&app_paths.data_dir)
+    {
+        return ExitCode::SUCCESS;
+    }
 
     if let Some(level) = &args.log_level {
         config.log_level = level.clone();
@@ -139,6 +146,7 @@ fn main() -> ExitCode {
             controller,
             shared_frame,
             codecs,
+            favorites_repo.clone(),
             favorites_repo,
             args.file,
         );
@@ -201,6 +209,25 @@ mod tests {
         assert!(parsed.pseudo_l10n);
 
         assert!(CliArgs::try_parse_from(["rocketviewer", "--theme", "neon"]).is_err());
+    }
+
+    #[cfg(feature = "rune-ui")]
+    #[test]
+    fn only_plain_starts_can_be_handed_to_a_running_window() {
+        let own = |args: &str| {
+            let args = format!("rocketviewer {args}");
+            CliArgs::parse_from(args.split_whitespace()).needs_own_process()
+        };
+        assert!(!own("") && !own("photo.jpg"));
+        for option in [
+            "--info",
+            "--pseudo-l10n",
+            "--theme dark",
+            "--locale fr-FR",
+            "--log-level debug",
+        ] {
+            assert!(own(&format!("photo.jpg {option}")), "{option}");
+        }
     }
 
     #[test]

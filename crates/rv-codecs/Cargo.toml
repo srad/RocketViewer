@@ -16,6 +16,7 @@ kamadak-exif.workspace = true
 rayon.workspace = true
 tracing.workspace = true
 
+gif = "0.14"
 tiff = "0.11"
 resvg = {version="0.51", default-features=false, features=["text","system-fonts"]}
 jpeg-decoder = {version="0.3",default-features=false}

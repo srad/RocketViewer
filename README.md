@@ -18,7 +18,7 @@
 - Browse a folder in the Viewer or as thumbnails in the Library, and mark favorites.
 - Rotate, flip, crop and resize images without touching the original until you save.
 - Check the histogram and file details in the Media Inspector.
-- Play videos with sound, speed control and frame stepping.
+- Play videos with sound, speed control, frame stepping and repeat. They continue where you stopped.
 - Use it in English, German, French or Spanish, in a light or dark theme.
 
 | Type | Formats |
@@ -51,6 +51,7 @@ You can change formats at any time under **Settings → File Associations**. On 
 - Saving over a JPEG recompresses it and can discard metadata. Use **Save a Copy** to keep the original.
 - Animations, multi-page files and images with more than 8 bits per channel can only be saved as a copy.
 - If another program changes the open file, RocketViewer reloads it unless you have unsaved edits.
+- Files open in the window you already have. For a new window each time, turn off **Open files in the existing window** under **Settings → Behavior & Export**.
 
 ## Build from source
 
@@ -58,7 +59,7 @@ You can change formats at any time under **Settings → File Associations**. On 
 cargo run --release -p rv-ui-rune --features rune-ui -- docs/demo/alpine-dusk.jpg
 ```
 
-Video playback needs libmpv 2: `libmpv-2.dll` beside the executable on Windows, or your distribution's `libmpv.so.2` package on Linux. Images work without it.
+Video playback needs libmpv 2: `libmpv-2.dll` beside the executable on Windows, or your distribution's `libmpv.so.2` package on Linux. Images work without it, but videos fail with "Could not decode media". For `cargo run`, put the DLL into `target/release`, or into `target/debug` without `--release`. `cargo clean` removes it again.
 
 Run all checks with `./scripts/test-all.ps1` on Windows or `./scripts/test-all.sh` on Linux.
 

@@ -38,6 +38,7 @@ action-play = Play
 action-pause = Pause
 action-mute = Mute
 action-unmute = Unmute
+action-loop = Repeat
 
 crop-free = Free
 crop-square = 1:1
@@ -89,6 +90,8 @@ settings-backdrop = Canvas Backdrop
 settings-language = Language
 settings-behavior = Behavior & Export
 settings-wrap-navigation = Wrap folder navigation
+settings-single-instance = Open files in the existing window
+settings-animate-zoom = Animate zoom
 settings-jpeg-quality = JPEG Save Quality
 settings-file-associations = File Associations
 settings-media-files = Images and videos

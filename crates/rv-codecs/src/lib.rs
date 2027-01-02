@@ -48,6 +48,8 @@ pub use video::{
 };
 
 const MAX_ANIMATION_TOTAL_BYTES: usize = 256 * 1024 * 1024;
+const MAX_ANIMATION_FRAMES: usize = 10_000;
+const ANIMATION_LIMIT: &str = "Animation exceeds memory or frame limit";
 
 pub fn check_size(w: u32, h: u32) -> DomainResult<()> {
     if w == 0 || h == 0 || u64::from(w) * u64::from(h) > 134_217_728 {
@@ -62,21 +64,30 @@ fn collect_bounded_animation_frames(
     frames: image::Frames<'_>,
     profile: Option<&[u8]>,
     color_space: ColorSpaceKind,
-) -> DomainResult<Vec<AnimationFrame>> {
+) -> Result<Vec<AnimationFrame>, String> {
     let mut result = Vec::new();
     let mut total = 0usize;
     for next in frames {
-        let frame = next.map_err(|e| AppError::InvalidEdit(format!("Invalid animation: {e}")))?;
+        let frame = match next {
+            Ok(frame) => frame,
+            Err(e) if result.is_empty() => return Err(format!("Invalid animation: {e}")),
+            Err(e) => {
+                tracing::warn!(error = %e, frames = result.len(), "animation ends early");
+                break;
+            }
+        };
         let (num, den) = frame.delay().numer_denom_ms();
-        let delay_ms = (num / den.max(1)).max(10);
+        // Browsers show frames without a usable delay for 100 ms, and authors rely on it.
+        let delay_ms = match num / den.max(1) {
+            ..=10 => 100,
+            ms => ms,
+        };
         let buffer = frame.into_buffer();
         let (width, height) = buffer.dimensions();
         let mut rgba = buffer.into_raw();
         total = total.saturating_add(rgba.len());
-        if total > MAX_ANIMATION_TOTAL_BYTES || result.len() >= 10000 {
-            return Err(AppError::InvalidEdit(
-                "Animation exceeds memory or frame limit".into(),
-            ));
+        if total > MAX_ANIMATION_TOTAL_BYTES || result.len() >= MAX_ANIMATION_FRAMES {
+            return Err(ANIMATION_LIMIT.into());
         }
         convert_profile(&mut rgba, profile, color_space);
         result.push(AnimationFrame {
@@ -89,19 +100,38 @@ fn collect_bounded_animation_frames(
     Ok(result)
 }
 
+/// Whether the decoded frames would exceed the limits. Counts them without decoding any.
+fn gif_exceeds_limits(bytes: &[u8]) -> bool {
+    let mut options = gif::DecodeOptions::new();
+    options.skip_frame_decoding(true);
+    let Ok(mut reader) = options.read_info(bytes) else {
+        return false;
+    };
+    let canvas = usize::from(reader.width()) * usize::from(reader.height()) * 4;
+    let mut frames = 0usize;
+    while let Ok(Some(_)) = reader.next_frame_info() {
+        frames += 1;
+        if frames > MAX_ANIMATION_FRAMES
+            || frames.saturating_mul(canvas) > MAX_ANIMATION_TOTAL_BYTES
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// The frames of an animation, `None` for a still picture, or the reason why it can't be decoded.
 fn try_decode_animated(
     format: ImageFormatKind,
     bytes: &[u8],
-) -> DomainResult<Option<(Vec<AnimationFrame>, ColorSpaceKind)>> {
-    let err = |e: image::ImageError| AppError::InvalidEdit(format!("Invalid animation: {e}"));
+) -> Result<Option<(Vec<AnimationFrame>, ColorSpaceKind)>, String> {
+    let err = |e: image::ImageError| format!("Invalid animation: {e}");
     macro_rules! decode {
         ($d:ident,$frames:expr) => {{
             let (w, h) = $d.dimensions();
-            check_size(w, h)?;
+            check_size(w, h).map_err(|e| e.to_string())?;
             if u64::from(w) * u64::from(h) * 4 > MAX_ANIMATION_TOTAL_BYTES as u64 {
-                return Err(AppError::InvalidEdit(
-                    "Animation canvas exceeds memory limit".into(),
-                ));
+                return Err(ANIMATION_LIMIT.into());
             }
             let profile = $d.icc_profile().ok().flatten();
             let color_space = profile
@@ -111,7 +141,7 @@ fn try_decode_animated(
             let frames =
                 collect_bounded_animation_frames($frames, profile.as_deref(), color_space)?;
             if frames.is_empty() {
-                return Err(AppError::InvalidEdit("Empty animation".into()));
+                return Err("Empty animation".into());
             }
             Ok(Some((frames, color_space)))
         }};
@@ -207,7 +237,12 @@ impl MediaDecoder for StandardImageDecoder {
             .map(|m| m.permissions().readonly())
             .unwrap_or(false);
 
-        if let Some((mut anim_frames, color_space)) = try_decode_animated(format, bytes)? {
+        let animation =
+            try_decode_animated(format, bytes).map_err(|reason| AppError::DecodeFailed {
+                path: path.to_path_buf(),
+                reason,
+            })?;
+        if let Some((mut anim_frames, color_space)) = animation {
             if exif.orientation != rv_domain::ExifOrientation::Normal {
                 for frame in &mut anim_frames {
                     let (width, height, pixels) = apply_exif_orientation(
@@ -568,7 +603,23 @@ impl CodecRegistry {
                 preview(image);
             }
         }
-        self.decode_bytes(path, &bytes)
+        if detect_format(path, &bytes) != ImageFormatKind::Gif {
+            return self.decode_bytes(path, &bytes);
+        }
+        let decoded = if gif_exceeds_limits(&bytes) {
+            Err(AppError::DecodeFailed {
+                path: path.to_path_buf(),
+                reason: ANIMATION_LIMIT.into(),
+            })
+        } else {
+            self.decode_bytes(path, &bytes)
+        };
+        drop(bytes);
+        // The video player reads the frames from disk as it goes.
+        decoded.or_else(|error| {
+            self.decode_with_video_player(path, ImageFormatKind::Gif)
+                .map_err(|_| error)
+        })
     }
 
     pub fn thumbnail_source(&self, path: &Path, side: u16) -> DomainResult<MediaContent> {
@@ -591,6 +642,14 @@ impl CodecRegistry {
     }
 
     pub fn decode_video_file(&self, path: &Path) -> DomainResult<MediaContent> {
+        self.decode_with_video_player(path, ImageFormatKind::Video)
+    }
+
+    fn decode_with_video_player(
+        &self,
+        path: &Path,
+        format: ImageFormatKind,
+    ) -> DomainResult<MediaContent> {
         let fs_meta = fs::metadata(path).ok();
         let file_size_bytes = fs_meta.as_ref().map_or(0, fs::Metadata::len);
         let modified_timestamp_iso = fs_meta
@@ -612,7 +671,7 @@ impl CodecRegistry {
                             file_size_bytes,
                             width: yuv.width,
                             height: yuv.height,
-                            format: ImageFormatKind::Video,
+                            format,
                             bit_depth: 8,
                             color_space: ColorSpaceKind::Srgb,
                             exif: rv_domain::ExifInfo::default(),
@@ -628,7 +687,7 @@ impl CodecRegistry {
                     file_size_bytes,
                     width: track.width,
                     height: track.height,
-                    format: ImageFormatKind::Video,
+                    format,
                     bit_depth: 8,
                     color_space: ColorSpaceKind::Srgb,
                     exif: rv_domain::ExifInfo::default(),
@@ -1255,6 +1314,92 @@ mod tests {
             pos += 8 + padded;
         }
         panic!("missing WebP chunk {:?}", wanted);
+    }
+
+    /// A GIF of one-pixel frames, one for each delay in hundredths of a second.
+    fn tiny_gif(delays: impl IntoIterator<Item = u16>) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut enc = gif::Encoder::new(&mut bytes, 1, 1, &[0, 0, 0, 255, 255, 255]).unwrap();
+        for (i, delay) in delays.into_iter().enumerate() {
+            let mut frame = gif::Frame::from_indexed_pixels(1, 1, [(i % 2) as u8], None);
+            frame.delay = delay;
+            enc.write_frame(&frame).unwrap();
+        }
+        drop(enc);
+        bytes
+    }
+
+    /// Accepts any file like libmpv, which plays GIFs too.
+    #[derive(Debug)]
+    struct AnyFileVideoDecoder {
+        plays: bool,
+    }
+
+    impl VideoDecoder for AnyFileVideoDecoder {
+        fn name(&self) -> &'static str {
+            "any-file"
+        }
+        fn can_decode_video(&self, _: &Path) -> bool {
+            true
+        }
+        fn probe(&self, _: &Path) -> DomainResult<rv_domain::VideoTrackInfo> {
+            if self.plays {
+                Ok(SyntheticTestVideoDecoder::default().track)
+            } else {
+                Err(AppError::UnsupportedFormat("video".into()))
+            }
+        }
+        fn decode_frame_at(&self, _: &Path, _: u64) -> DomainResult<VideoFrameYuv> {
+            Err(AppError::UnsupportedFormat("frames".into()))
+        }
+    }
+
+    #[test]
+    fn gifs_keep_browser_timing_and_play_up_to_a_damaged_end() {
+        let reg = CodecRegistry::with_defaults();
+        let delays = |bytes: &[u8]| match reg.decode_bytes(Path::new("a.gif"), bytes) {
+            Ok(MediaContent::Animated { frames, .. }) => {
+                frames.iter().map(|f| f.delay_ms).collect::<Vec<_>>()
+            }
+            other => panic!("{other:?}"),
+        };
+        let gif = tiny_gif([0, 1, 2, 50]);
+        assert_eq!(delays(&gif), [100, 100, 20, 500]);
+
+        assert_eq!(gif.last(), Some(&b';'));
+        assert_eq!(delays(&gif[..gif.len() - 1]), [100, 100, 20, 500]);
+        assert_eq!(delays(&gif[..gif.len() - 4]), [100, 100, 20]);
+
+        let error = reg.decode_bytes(Path::new("a.gif"), &gif[..20]);
+        assert!(
+            matches!(error, Err(AppError::DecodeFailed { .. })),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn gifs_over_the_limit_go_to_the_video_player() {
+        let dir = tempdir().unwrap();
+        let (small, large) = (dir.path().join("small.gif"), dir.path().join("large.gif"));
+        fs::write(&small, tiny_gif([10, 10])).unwrap();
+        fs::write(&large, tiny_gif((0..=MAX_ANIMATION_FRAMES).map(|_| 10))).unwrap();
+
+        let mut reg = CodecRegistry::with_defaults();
+        reg.register_video_decoder(Arc::new(AnyFileVideoDecoder { plays: true }));
+        assert!(matches!(
+            reg.decode_file(&small),
+            Ok(MediaContent::Animated { .. })
+        ));
+        let content = reg.decode_file(&large).unwrap();
+        assert!(matches!(content, MediaContent::Video { .. }) && !content.is_video());
+        assert_eq!(content.metadata().unwrap().format, ImageFormatKind::Gif);
+
+        reg.register_video_decoder(Arc::new(AnyFileVideoDecoder { plays: false }));
+        let error = reg.decode_file(&large);
+        assert!(
+            matches!(&error, Err(AppError::DecodeFailed { reason, .. }) if reason == ANIMATION_LIMIT),
+            "{error:?}"
+        );
     }
 
     #[test]

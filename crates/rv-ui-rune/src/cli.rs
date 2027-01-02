@@ -41,4 +41,14 @@ impl CliArgs {
     pub fn parsed_theme(&self) -> Option<ThemeMode> {
         self.theme.map(ThemeMode::from)
     }
+
+    /// These options change how the app starts, so a running window can't take the start over.
+    #[cfg(feature = "rune-ui")]
+    pub fn needs_own_process(&self) -> bool {
+        self.info
+            || self.pseudo_l10n
+            || self.theme.is_some()
+            || self.locale.is_some()
+            || self.log_level.is_some()
+    }
 }

@@ -1,5 +1,7 @@
 use rusqlite::{params, Connection, OptionalExtension};
-use rv_domain::{AppError, CachedThumbnail, DomainResult, FavoritesRepository, ThumbnailCache};
+use rv_domain::{
+    AppError, CachedThumbnail, DomainResult, FavoritesRepository, PlaybackPositions, ThumbnailCache,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicUsize;
@@ -7,7 +9,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const SCHEMA_V2: &str = r#"
+const SCHEMA_V3: &str = r#"
 CREATE TABLE IF NOT EXISTS schema_migrations (
     version INTEGER PRIMARY KEY,
     applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -35,6 +37,11 @@ CREATE TABLE IF NOT EXISTS thumbnails (
 );
 
 CREATE INDEX IF NOT EXISTS idx_thumbnails_lru ON thumbnails(last_used_epoch ASC);
+
+CREATE TABLE IF NOT EXISTS playback_positions (
+    canonical_path TEXT PRIMARY KEY,
+    position_ms INTEGER NOT NULL
+);
 "#;
 
 pub struct SqliteFavoritesRepo {
@@ -102,6 +109,14 @@ impl ThumbnailCache for DeferredLibrary {
         self.get()?.prune_to_max_entries(max)
     }
 }
+impl PlaybackPositions for DeferredLibrary {
+    fn playback_position(&self, path: &Path) -> DomainResult<Option<u64>> {
+        self.get()?.playback_position(path)
+    }
+    fn set_playback_position(&self, path: &Path, position_ms: Option<u64>) -> DomainResult<()> {
+        self.get()?.set_playback_position(path, position_ms)
+    }
+}
 
 impl std::fmt::Debug for SqliteFavoritesRepo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -164,10 +179,10 @@ impl SqliteFavoritesRepo {
             conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
                 .map_err(|e| AppError::Storage(e.to_string()))?;
         }
-        conn.execute_batch(SCHEMA_V2)
+        conn.execute_batch(SCHEMA_V3)
             .map_err(|e| AppError::Storage(e.to_string()))?;
         conn.execute(
-            "INSERT OR IGNORE INTO schema_migrations (version) VALUES (1), (2)",
+            "INSERT OR IGNORE INTO schema_migrations (version) VALUES (1), (2), (3)",
             [],
         )
         .map_err(|e| AppError::Storage(e.to_string()))?;
@@ -316,6 +331,46 @@ impl FavoritesRepository for SqliteFavoritesRepo {
             ));
         }
         Ok(out)
+    }
+}
+
+impl PlaybackPositions for SqliteFavoritesRepo {
+    fn playback_position(&self, path: &Path) -> DomainResult<Option<u64>> {
+        let key = normalize_path_key(path);
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Storage("sqlite mutex poisoned".into()))?;
+        let position_ms: Option<i64> = conn
+            .query_row(
+                "SELECT position_ms FROM playback_positions WHERE canonical_path = ?1",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| AppError::Storage(e.to_string()))?;
+        Ok(position_ms.map(|ms| ms.max(0) as u64))
+    }
+
+    fn set_playback_position(&self, path: &Path, position_ms: Option<u64>) -> DomainResult<()> {
+        let key = normalize_path_key(path);
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Storage("sqlite mutex poisoned".into()))?;
+        match position_ms {
+            Some(ms) => conn.execute(
+                "INSERT INTO playback_positions (canonical_path, position_ms) VALUES (?1, ?2)
+                 ON CONFLICT(canonical_path) DO UPDATE SET position_ms = excluded.position_ms",
+                params![key, ms as i64],
+            ),
+            None => conn.execute(
+                "DELETE FROM playback_positions WHERE canonical_path = ?1",
+                params![key],
+            ),
+        }
+        .map_err(|e| AppError::Storage(e.to_string()))?;
+        Ok(())
     }
 }
 

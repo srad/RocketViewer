@@ -38,6 +38,7 @@ action-play = Lecture
 action-pause = Pause
 action-mute = Muet
 action-unmute = Son activé
+action-loop = Lire en boucle
 
 crop-free = Libre
 crop-square = 1:1
@@ -89,6 +90,8 @@ settings-backdrop = Fond du canevas
 settings-language = Langue
 settings-behavior = Comportement et export
 settings-wrap-navigation = Boucler la navigation
+settings-single-instance = Ouvrir les fichiers dans la fenêtre existante
+settings-animate-zoom = Animer le zoom
 settings-jpeg-quality = Qualité JPEG
 settings-file-associations = Associations de fichiers
 settings-media-files = Images et vidéos

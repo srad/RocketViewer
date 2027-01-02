@@ -1,5 +1,13 @@
 use rv_domain::{PlaybackSpeed, VideoTrackInfo};
 
+/// Where a video continues next time. Its first and last five seconds don't count, so a video that
+/// was only looked at or watched to the end starts from the beginning.
+pub fn resume_point(position_ms: u64, duration_ms: u64) -> Option<u64> {
+    const MARGIN_MS: u64 = 5_000;
+    (position_ms >= MARGIN_MS && position_ms.saturating_add(MARGIN_MS) <= duration_ms)
+        .then_some(position_ms)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct VideoTransportState {
     pub track: VideoTrackInfo,
@@ -8,6 +16,7 @@ pub struct VideoTransportState {
     pub muted: bool,
     pub volume_pct: u8,
     pub speed: PlaybackSpeed,
+    pub looping: bool,
 }
 
 impl VideoTransportState {
@@ -19,6 +28,7 @@ impl VideoTransportState {
             muted,
             volume_pct: volume_pct.min(100),
             speed: PlaybackSpeed::Normal,
+            looping: false,
         }
     }
 
@@ -32,6 +42,10 @@ impl VideoTransportState {
 
     pub fn toggle_mute(&mut self) {
         self.muted = !self.muted;
+    }
+
+    pub fn toggle_loop(&mut self) {
+        self.looping = !self.looping;
     }
 
     pub fn set_volume(&mut self, pct: u8) {
@@ -76,11 +90,14 @@ impl VideoTransportState {
             return false;
         }
         let next = self.position_ms.saturating_add(delta);
-        if next >= self.track.duration_ms {
-            self.position_ms = self.track.duration_ms;
-            self.playing = false;
-        } else {
+        let duration = self.track.duration_ms;
+        if next < duration {
             self.position_ms = next;
+        } else if self.looping && duration > 0 {
+            self.position_ms = next % duration;
+        } else {
+            self.position_ms = duration;
+            self.playing = false;
         }
         true
     }

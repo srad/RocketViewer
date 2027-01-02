@@ -19,11 +19,11 @@ pub use navigation::{
 };
 pub use ports::{
     CachedThumbnail, DirectoryNavigator, EncodeOptions, FavoritesRepository, FsChangeEvent,
-    ImageEncoder, Localizer, MediaDecoder, PlatformShell, ThumbnailCache, VideoDecoder,
-    ViewportRenderParams, ViewportRenderer, WallpaperStyle,
+    ImageEncoder, Localizer, MediaDecoder, PlatformShell, PlaybackPositions, ThumbnailCache,
+    VideoDecoder, ViewportRenderParams, ViewportRenderer, WallpaperStyle,
 };
 pub use viewport::{
-    AppMode, BackdropMode, LibrarySortBy, PlaybackSpeed, ThemeMode, ZoomMode, ZoomState,
+    AppMode, BackdropMode, LibrarySortBy, PlaybackSpeed, ThemeMode, ZoomMode, ZoomState, ZoomView,
 };
 
 #[cfg(test)]
@@ -92,8 +92,41 @@ mod tests {
         );
 
         let mut z = ZoomState::default();
+        let before = z.view(1000, 1000, 1000.0, 1000.0, 1.0);
         z.zoom_at(3.0, 0.75, 0.25, 1000, 1000, 1000.0, 1000.0, 1.0);
-        assert!(z.use_nearest_neighbor(1000, 1000, 1000.0, 1000.0, 1.0));
+        let after = z.view(1000, 1000, 1000.0, 1000.0, 1.0);
+        assert!(z.use_nearest_neighbor(after.scale));
+        assert!(!z.use_nearest_neighbor(before.scale));
+
+        // On the way, the pixel under the cursor stays there and the scale grows evenly.
+        let pixel_at_cursor = |view: ZoomView| {
+            let pixel = |cursor: f32, pan: f32| 0.5 + (cursor - 0.5 - pan) / view.scale;
+            (pixel(0.75, view.pan_x), pixel(0.25, view.pan_y))
+        };
+        for (k, scale) in [(0.0, 1.0), (0.5, 3f32.sqrt()), (1.0, 3.0)] {
+            let view = before.approach(after, k);
+            let (x, y) = pixel_at_cursor(view);
+            assert!((view.scale - scale).abs() < 1e-5, "{view:?}");
+            assert!((x - 0.75).abs() < 1e-5 && (y - 0.25).abs() < 1e-5);
+        }
+        assert_eq!(before.approach(after, 1.0), after);
+        let moved = ZoomView {
+            pan_x: 0.5,
+            ..before
+        };
+        assert_eq!(moved.approach(before, 0.5).pan_x, 0.25);
+
+        // Only videos grow to fit the window, up to the largest zoom, and they stay smooth.
+        let picture = ZoomState::default();
+        let video = ZoomState {
+            is_video: true,
+            ..picture
+        };
+        assert_eq!(picture.effective_scale(320, 240, 1280., 720., 1.), 1.);
+        assert_eq!(video.effective_scale(320, 240, 1280., 720., 1.), 3.);
+        assert!(picture.use_nearest_neighbor(3.) && !video.use_nearest_neighbor(3.));
+        assert_eq!(video.effective_scale(2560, 1440, 1280., 720., 1.), 0.5);
+        assert_eq!(video.effective_scale(2, 2, 1280., 720., 1.), 32.);
 
         for tag in 1..=8 {
             let o = ExifOrientation::from_exif_tag(tag);

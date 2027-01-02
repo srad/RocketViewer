@@ -38,6 +38,7 @@ action-play = Reproducir
 action-pause = Pausar
 action-mute = Silenciar
 action-unmute = Activar sonido
+action-loop = Repetir
 
 crop-free = Libre
 crop-square = 1:1
@@ -89,6 +90,8 @@ settings-backdrop = Fondo del lienzo
 settings-language = Idioma
 settings-behavior = Comportamiento y exportación
 settings-wrap-navigation = Navegación circular
+settings-single-instance = Abrir archivos en la ventana existente
+settings-animate-zoom = Animar el zoom
 settings-jpeg-quality = Calidad JPEG
 settings-file-associations = Asociaciones de archivos
 settings-media-files = Imágenes y vídeos

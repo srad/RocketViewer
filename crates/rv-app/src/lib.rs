@@ -11,7 +11,7 @@ pub use controller::SessionController;
 pub use library::{FolderNode, LibraryEntry, LibraryState};
 pub use reducer::reduce;
 pub use state::{AppCommand, AppEffect, AppState, StatusNotice};
-pub use video::VideoTransportState;
+pub use video::{resume_point, VideoTransportState};
 
 #[cfg(test)]
 mod tests {
@@ -84,6 +84,113 @@ mod tests {
             )
             .unwrap();
         std::fs::write(path, bytes).unwrap();
+    }
+
+    /// Loads a five-second clip. GIFs too large to decode arrive the same way with their own format.
+    fn load_clip(state: &mut AppState, path: &str, format: ImageFormatKind) {
+        let track = SyntheticTestVideoDecoder::default().track;
+        let metadata = MediaMetadata {
+            path: path.into(),
+            file_size_bytes: 0,
+            width: track.width,
+            height: track.height,
+            format,
+            bit_depth: 8,
+            color_space: ColorSpaceKind::Srgb,
+            exif: ExifInfo::default(),
+            modified_timestamp_iso: None,
+            is_animated: true,
+            frame_count: track.frame_count as usize,
+            is_read_only: true,
+        };
+        reduce(
+            state,
+            AppCommand::MediaLoaded {
+                path: path.into(),
+                content: Arc::new(rv_domain::MediaContent::Video {
+                    track,
+                    poster_frame: None,
+                    metadata,
+                }),
+                directory_index: 0,
+                directory_len: 1,
+                is_favorite: false,
+            },
+        );
+    }
+
+    #[test]
+    fn repeat_is_remembered_for_videos_and_gifs_repeat_on_their_own() {
+        let mut state = AppState::new(AppConfig::default(), "en-US".into(), false, false);
+        load_clip(&mut state, "a.mp4", ImageFormatKind::Video);
+        assert!(!state.video_transport.as_ref().unwrap().looping);
+        let effects = reduce(&mut state, AppCommand::VideoToggleLoop);
+        assert!(matches!(&effects[..], [AppEffect::PersistConfig(c)] if c.video_loop));
+        reduce(&mut state, AppCommand::TickVideo { elapsed_ms: 5500 });
+        let v = state.video_transport.as_ref().unwrap();
+        assert!(v.playing && v.position_ms == 500);
+
+        load_clip(&mut state, "b.mp4", ImageFormatKind::Video);
+        assert!(state.video_transport.as_ref().unwrap().looping);
+        reduce(&mut state, AppCommand::VideoToggleLoop);
+        assert!(!state.config.video_loop);
+        reduce(&mut state, AppCommand::TickVideo { elapsed_ms: 5500 });
+        let v = state.video_transport.as_ref().unwrap();
+        assert!(!v.playing && v.position_ms == 5000);
+
+        load_clip(&mut state, "c.gif", ImageFormatKind::Gif);
+        assert!(state.video_transport.as_ref().unwrap().looping && !state.config.video_loop);
+        reduce(&mut state, AppCommand::VideoToggleLoop);
+        assert!(reduce(&mut state, AppCommand::VideoToggleLoop).is_empty());
+        assert!(state.video_transport.as_ref().unwrap().looping && !state.config.video_loop);
+    }
+
+    #[test]
+    fn videos_resume_in_the_middle_and_play_on_when_opened_again() {
+        for (position, duration, resumed) in [
+            (4_999, 60_000, None),
+            (5_000, 60_000, Some(5_000)),
+            (55_000, 60_000, Some(55_000)),
+            (55_001, 60_000, None),
+            (5_000, 9_999, None),
+            (5_000, 0, None),
+        ] {
+            assert_eq!(resume_point(position, duration), resumed);
+        }
+
+        let position = |state: &AppState| state.video_transport.as_ref().unwrap().position_ms;
+        let mut state = AppState::new(AppConfig::default(), "en-US".into(), false, false);
+        load_clip(&mut state, "a.mp4", ImageFormatKind::Video);
+        reduce(&mut state, AppCommand::VideoSeekMs(3_000));
+        load_clip(&mut state, "a.mp4", ImageFormatKind::Video);
+        assert_eq!(position(&state), 3_000);
+        load_clip(&mut state, "b.mp4", ImageFormatKind::Video);
+        assert_eq!(position(&state), 0);
+        reduce(&mut state, AppCommand::VideoSeekMs(5_000));
+        load_clip(&mut state, "b.mp4", ImageFormatKind::Video);
+        assert_eq!(position(&state), 0, "a video that had ended starts over");
+    }
+
+    #[test]
+    fn zooming_a_small_video_starts_from_its_size_on_screen() {
+        // The clip has 16 × 12 pixels and fits into 160 × 120 at 1000 %.
+        let halve = AppCommand::ZoomAt {
+            factor: 0.5,
+            cursor_nx: 0.5,
+            cursor_ny: 0.5,
+            viewport_w: 160.,
+            viewport_h: 120.,
+            dpi_scale: 1.,
+        };
+        let mut state = AppState::new(AppConfig::default(), "en-US".into(), false, false);
+        for (path, format, zoom) in [
+            ("a.mp4", ImageFormatKind::Video, 5.),
+            ("b.gif", ImageFormatKind::Gif, 0.5),
+        ] {
+            load_clip(&mut state, path, format);
+            reduce(&mut state, halve.clone());
+            assert_eq!(state.zoom.mode, rv_domain::ZoomMode::Custom(zoom), "{path}");
+        }
     }
 
     #[test]
@@ -185,7 +292,7 @@ mod tests {
     }
 
     #[test]
-    fn full_roadmap_milestones_1_through_5_integration() {
+    fn browsing_editing_library_and_video_work_together() {
         let dir = tempdir().unwrap();
         let sub = dir.path().join("albums");
         std::fs::create_dir_all(&sub).unwrap();

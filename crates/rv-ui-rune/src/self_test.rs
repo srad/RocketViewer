@@ -87,15 +87,15 @@ pub fn run_self_test() -> Result<Vec<String>, String> {
         SqliteFavoritesRepo::open(dir.path().join("library.db"))
             .map_err(|e| format!("sqlite failed: {e}"))?,
     );
-    if favorites.schema_version().map_err(|e| e.to_string())? != 2 {
-        return Err("expected SQLite schema version 2".into());
+    if favorites.schema_version().map_err(|e| e.to_string())? != 3 {
+        return Err("expected SQLite schema version 3".into());
     }
     let cfg_store = TomlConfigStore::new(dir.path().join("config.toml"));
     cfg_store
         .save(&AppConfig::default())
         .map_err(|e| format!("config save failed: {e}"))?;
     report.push(
-        "[PASS 05/12] rv-store: SQLite WAL v2 (favorites + thumbnails) & atomic config verified"
+        "[PASS 05/12] rv-store: SQLite WAL v3 (favorites, thumbnails, positions) & atomic config verified"
             .into(),
     );
 

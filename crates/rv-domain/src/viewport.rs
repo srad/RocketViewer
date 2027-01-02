@@ -96,6 +96,37 @@ impl PlaybackSpeed {
     }
 }
 
+/// How a picture lies in the viewport: screen pixels for each of its own, and how far it is moved
+/// out of the center in viewport sizes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ZoomView {
+    pub scale: f32,
+    pub pan_x: f32,
+    pub pan_y: f32,
+}
+
+impl ZoomView {
+    /// The view on the way to `target`, from `k = 0` here to `k = 1` there. The pan follows the
+    /// scale, so the point under the cursor of a zoom stays where it is.
+    pub fn approach(self, target: Self, k: f32) -> Self {
+        if k >= 1.0 {
+            return target;
+        }
+        let scale = self.scale * (target.scale / self.scale).powf(k);
+        let distance = target.scale - self.scale;
+        let moved = if distance.abs() > self.scale * 1e-3 {
+            (scale - self.scale) / distance
+        } else {
+            k
+        };
+        Self {
+            scale,
+            pan_x: self.pan_x + (target.pan_x - self.pan_x) * moved,
+            pan_y: self.pan_y + (target.pan_y - self.pan_y) * moved,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ZoomState {
     pub mode: ZoomMode,
@@ -103,6 +134,8 @@ pub struct ZoomState {
     pub pan_y: f32,
     pub min_zoom: f32,
     pub max_zoom: f32,
+    /// Videos grow to fit the window and stay smooth. Pictures fit at 100 % or less.
+    pub is_video: bool,
 }
 
 impl Default for ZoomState {
@@ -113,6 +146,7 @@ impl Default for ZoomState {
             pan_y: 0.0,
             min_zoom: 0.05,
             max_zoom: 32.0,
+            is_video: false,
         }
     }
 }
@@ -164,7 +198,10 @@ impl ZoomState {
         let phys_vh = (safe_vh * safe_dpi).max(1.0);
 
         match self.mode {
-            ZoomMode::FitToWindow => (phys_vw / iw).min(phys_vh / ih).min(1.0),
+            ZoomMode::FitToWindow => {
+                let largest = if self.is_video { self.max_zoom } else { 1.0 };
+                (phys_vw / iw).min(phys_vh / ih).min(largest)
+            }
             ZoomMode::ActualPixels => 1.0,
             ZoomMode::Custom(s) => {
                 if s.is_finite() {
@@ -176,6 +213,21 @@ impl ZoomState {
                     1.0
                 }
             }
+        }
+    }
+
+    pub fn view(
+        &self,
+        img_w: u32,
+        img_h: u32,
+        viewport_w: f32,
+        viewport_h: f32,
+        dpi_scale: f32,
+    ) -> ZoomView {
+        ZoomView {
+            scale: self.effective_scale(img_w, img_h, viewport_w, viewport_h, dpi_scale),
+            pan_x: self.pan_x,
+            pan_y: self.pan_y,
         }
     }
 
@@ -225,14 +277,8 @@ impl ZoomState {
         self.pan_y = (self.pan_y + delta_ny).clamp(-64.0, 64.0);
     }
 
-    pub fn use_nearest_neighbor(
-        &self,
-        img_w: u32,
-        img_h: u32,
-        viewport_w: f32,
-        viewport_h: f32,
-        dpi_scale: f32,
-    ) -> bool {
-        self.effective_scale(img_w, img_h, viewport_w, viewport_h, dpi_scale) > 2.0
+    /// Whether a picture shown at `scale` keeps hard pixels instead of smoothing them.
+    pub fn use_nearest_neighbor(&self, scale: f32) -> bool {
+        !self.is_video && scale > 2.0
     }
 }

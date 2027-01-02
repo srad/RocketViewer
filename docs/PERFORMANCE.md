@@ -23,7 +23,7 @@ cargo run --offline --locked --release -p rv-ui-rune --example measure -- docs/d
 
 ## Validation and limits
 
-The Rune-enabled suite covers rapid navigation, clean reload, edit conflicts, copy-only exports, scaled JPEG dimensions, the 12-stage self-test and a headless scroll through 320 Library entries. The large-folder test uses placeholder paths and checks which thumbnails are requested. The native integration test uses a three-second 320×240 MPEG-4 fixture with AAC audio and a null audio output. It verifies a colored poster, frame delivery, pause, seek and progress after a speed change.
+The Rune-enabled suite covers rapid navigation, clean reload, edit conflicts, copy-only exports, scaled JPEG dimensions, the 12-stage self-test and a headless scroll through 320 Library entries. The large-folder test uses placeholder paths and checks which thumbnails are requested. The native integration test uses a 20-second 320×240 MPEG-4 fixture with AAC audio and a null audio output. It verifies a colored poster, frame delivery, pause, seek, progress after a speed change, repeat and the end of a video. It also checks that playback starts at the saved position, that the position is saved on exit, and that the same file played as a GIF starts at the beginning.
 
 ```sh
 cargo test --locked --workspace --all-targets --features rv-ui-rune/rune-ui
@@ -33,7 +33,7 @@ cargo clippy --locked --workspace --all-targets --features rv-ui-rune/rune-ui --
 To repeat the opt-in playback test, set `RV_TEST_VIDEO` to an absolute path for the fixture. Provide libmpv 2 next to the test executable on Windows or via the system loader on Linux. FFmpeg is used here to create the fixture.
 
 ```sh
-ffmpeg -nostdin -f lavfi -i testsrc2=size=320x240:rate=30 -f lavfi -i sine=frequency=440 -t 3 -c:v mpeg4 -c:a aac -n rv-av.mp4
+ffmpeg -nostdin -f lavfi -i testsrc2=size=320x240:rate=30 -f lavfi -i sine=frequency=440 -t 20 -c:v mpeg4 -c:a aac -n rv-av.mp4
 cargo test --locked -p rv-ui-rune --features rune-ui native_playback -- --ignored
 ```
 

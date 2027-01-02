@@ -164,11 +164,24 @@ pub fn reduce(state: &mut AppState, cmd: AppCommand) -> Vec<AppEffect> {
                 .metadata()
                 .map_or((1920, 1080), |m| (m.width, m.height));
             state.video_transport = match content.as_ref() {
-                MediaContent::Video { track, .. } => Some(VideoTransportState::new(
-                    track.clone(),
-                    state.config.video_default_volume_pct,
-                    state.config.video_muted,
-                )),
+                MediaContent::Video { track, .. } => {
+                    // The same video plays on. Its player may still be saving the position.
+                    let position_ms = state
+                        .video_transport
+                        .as_ref()
+                        .filter(|_| state.active_path.as_ref() == Some(&path))
+                        .map_or(0, |v| v.position_ms);
+                    let mut v = VideoTransportState::new(
+                        track.clone(),
+                        state.config.video_default_volume_pct,
+                        state.config.video_muted,
+                    );
+                    v.looping = state.config.video_loop || !content.is_video();
+                    if position_ms < track.duration_ms {
+                        v.position_ms = position_ms;
+                    }
+                    Some(v)
+                }
                 _ => None,
             };
             let sharpen = state.preview.as_ref().is_some_and(|p| {
@@ -524,6 +537,7 @@ pub fn reduce(state: &mut AppState, cmd: AppCommand) -> Vec<AppEffect> {
             dpi_scale,
         } => {
             if let Some((w, h)) = current_effective_dims(state) {
+                state.zoom = state.display_zoom();
                 state.zoom.zoom_at(
                     factor, cursor_nx, cursor_ny, w, h, viewport_w, viewport_h, dpi_scale,
                 );
@@ -550,6 +564,14 @@ pub fn reduce(state: &mut AppState, cmd: AppCommand) -> Vec<AppEffect> {
         }
         AppCommand::SetWrapNavigation(wrap) => {
             state.config.wrap_navigation = wrap;
+            effects.push(AppEffect::PersistConfig(state.config.clone()));
+        }
+        AppCommand::SetSingleInstance(single) => {
+            state.config.single_instance = single;
+            effects.push(AppEffect::PersistConfig(state.config.clone()));
+        }
+        AppCommand::SetAnimateZoom(animate) => {
+            state.config.animate_zoom = animate;
             effects.push(AppEffect::PersistConfig(state.config.clone()));
         }
         AppCommand::SetJpegSaveQuality(quality) => {
@@ -657,6 +679,16 @@ pub fn reduce(state: &mut AppState, cmd: AppCommand) -> Vec<AppEffect> {
                 v.toggle_mute();
                 state.config.video_muted = v.muted;
                 effects.push(AppEffect::PersistConfig(state.config.clone()));
+            }
+        }
+        AppCommand::VideoToggleLoop => {
+            if let Some(ref mut v) = state.video_transport {
+                v.toggle_loop();
+                // GIFs repeat on their own. Stopping one must not change the setting for videos.
+                if state.active_media.as_ref().is_some_and(|m| m.is_video()) {
+                    state.config.video_loop = v.looping;
+                    effects.push(AppEffect::PersistConfig(state.config.clone()));
+                }
             }
         }
         AppCommand::VideoSetVolume(vol) => {

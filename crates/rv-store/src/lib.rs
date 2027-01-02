@@ -8,7 +8,8 @@ pub use favorites::{normalize_path_key, SqliteFavoritesRepo};
 mod tests {
     use super::*;
     use rv_domain::{
-        BackdropMode, CachedThumbnail, FavoritesRepository, ThemeMode, ThumbnailCache,
+        BackdropMode, CachedThumbnail, FavoritesRepository, PlaybackPositions, ThemeMode,
+        ThumbnailCache,
     };
     use std::path::Path;
     use std::sync::Arc;
@@ -25,12 +26,36 @@ mod tests {
     }
 
     #[test]
-    fn sqlite_wal_v2_favorites_and_thumbnail_cache_lru() {
+    fn playback_positions_are_added_to_existing_libraries() {
+        let dir = tempdir().unwrap();
+        let (db, video) = (dir.path().join("library.db"), dir.path().join("a.mp4"));
+        let repo = SqliteFavoritesRepo::open(&db).unwrap();
+        repo.toggle_favorite(&video, None).unwrap();
+        drop(repo);
+        // Schema version 2 had everything except the positions.
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute_batch(
+                "DROP TABLE playback_positions; DELETE FROM schema_migrations WHERE version = 3;",
+            )
+            .unwrap();
+
+        let repo = SqliteFavoritesRepo::open(&db).unwrap();
+        assert_eq!(repo.schema_version().unwrap(), 3);
+        assert!(repo.is_favorite(&video).unwrap());
+        for position in [None, Some(61_500), Some(9_000), None] {
+            repo.set_playback_position(&video, position).unwrap();
+            assert_eq!(repo.playback_position(&video).unwrap(), position);
+        }
+    }
+
+    #[test]
+    fn sqlite_wal_favorites_and_thumbnail_cache_lru() {
         let dir = tempdir().unwrap();
         let db_path = dir.path().join("library.db");
         let repo = Arc::new(SqliteFavoritesRepo::open(&db_path).unwrap());
         assert_eq!(repo.journal_mode().unwrap().to_ascii_lowercase(), "wal");
-        assert_eq!(repo.schema_version().unwrap(), 2);
+        assert_eq!(repo.schema_version().unwrap(), 3);
 
         let p1 = dir.path().join("a.jpg");
         assert!(repo.toggle_favorite(&p1, Some("h1")).unwrap());
@@ -92,6 +117,9 @@ mod tests {
             library_thumb_size: 192,
             video_default_volume_pct: 65,
             video_muted: true,
+            video_loop: true,
+            single_instance: false,
+            animate_zoom: false,
         };
         store.save(&custom).unwrap();
         assert_eq!(store.load_or_default(), custom);
@@ -105,6 +133,8 @@ mod tests {
         assert_eq!(clamped.jpeg_save_quality, 1);
         assert_eq!(clamped.video_default_volume_pct, 100);
         assert_eq!(clamped.library_thumb_size, 64);
+        // Files from older versions lack these settings.
+        assert!(clamped.single_instance && clamped.animate_zoom && !clamped.video_loop);
 
         std::fs::write(&cfg_path, "invalid = [toml").unwrap();
         assert_eq!(store.load_or_default(), AppConfig::default());

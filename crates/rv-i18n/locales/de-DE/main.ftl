@@ -38,6 +38,7 @@ action-play = Abspielen
 action-pause = Pause
 action-mute = Stumm
 action-unmute = Ton an
+action-loop = Wiederholen
 
 crop-free = Frei
 crop-square = 1:1
@@ -89,6 +90,8 @@ settings-backdrop = Hintergrundfläche
 settings-language = Sprache
 settings-behavior = Verhalten & Export
 settings-wrap-navigation = Am Ordnerende neu beginnen
+settings-single-instance = Dateien im vorhandenen Fenster öffnen
+settings-animate-zoom = Zoom animieren
 settings-jpeg-quality = JPEG-Qualität
 settings-file-associations = Dateizuordnungen
 settings-media-files = Bilder und Videos

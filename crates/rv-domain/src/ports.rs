@@ -133,6 +133,13 @@ pub trait ThumbnailCache: Send + Sync {
     fn prune_to_max_entries(&self, max_entries: usize) -> DomainResult<usize>;
 }
 
+/// Where videos continue the next time they are opened.
+pub trait PlaybackPositions: Send + Sync {
+    fn playback_position(&self, path: &Path) -> DomainResult<Option<u64>>;
+    /// `None` forgets the position.
+    fn set_playback_position(&self, path: &Path, position_ms: Option<u64>) -> DomainResult<()>;
+}
+
 pub trait Localizer: Send + Sync {
     fn active_locale(&self) -> &str;
     fn set_locale(&mut self, locale: &str) -> DomainResult<()>;

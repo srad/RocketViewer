@@ -299,6 +299,12 @@ pub static VOLUME_MUTE: Icon = Icon {
     body: r#"<path d="M3.75 9.25H7.75L13 4.75V19.25L7.75 14.75H3.75V9.25Z" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round"/><path d="M16.25 9L21 15M21 9L16.25 15" stroke="currentColor" stroke-width="1.95" stroke-linecap="round"/>"#,
 };
 
+pub static REPEAT: Icon = Icon {
+    name: "rv-repeat",
+    view: 24.0,
+    body: r#"<path d="M3.75 11.25V10A3.75 3.75 0 0 1 7.5 6.25H20M20.25 12.75V14A3.75 3.75 0 0 1 16.5 17.75H4" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"/><path d="M16.75 2.75L20.25 6.25L16.75 9.75M7.25 14.25L3.75 17.75L7.25 21.25" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,6 +360,7 @@ mod tests {
             &SKIP_FORWARD,
             &VOLUME,
             &VOLUME_MUTE,
+            &REPEAT,
         ];
         let mut names = HashSet::new();
         for glyph in catalog {

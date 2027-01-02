@@ -82,11 +82,11 @@ cargo run -p rv-ui-rune --features rune-ui -- "C:\Path\To\Photo.jpg"
 
 Strict 9-crate Hexagonal (Ports & Adapters) + MVU + Non-Destructive Edit Stack workspace:
 
-- `rv-domain`: Zero-dependency domain entities, `EditStack` (with exact `compose_uv_transform`), `ZoomState`, `NavigationGuard`, `natural_cmp`, and all 9 port traits.
+- `rv-domain`: Zero-dependency domain entities, `EditStack` (with exact `compose_uv_transform`), `ZoomState`, `NavigationGuard`, `natural_cmp`, and all 10 port traits.
 - `rv-logging`: Non-blocking daily rolling file logger with shared live reloader and panic hook.
 - `rv-i18n`: Embedded Project Fluent bundles (`en-US`, `de-DE`, `fr-FR`, `es-ES`) and locale-aware formatters.
 - `rv-codecs`: Still/animated decoders (PNG/APNG, JPEG, WebP, GIF, BMP, TIFF, TGA, QOI, ICO, HDR, PNM, SVG, RAW embedded JPEG preview, FFmpeg CLI video), ICC Display P3/Adobe RGB/Linear RGB to sRGB normalization, SIMD resize, atomic file I/O, and Rec.709 histograms.
-- `rv-store`: SQLite WAL v2 favorites & monotonic LRU thumbnail cache plus sanitized atomic TOML config store.
+- `rv-store`: SQLite WAL v3 favorites, video positions & monotonic LRU thumbnail cache plus sanitized atomic TOML config store.
 - `rv-platform`: Natural-sorted `FsDirectoryNavigator`, reactive `DirectoryWatcher`, and Windows 11 / Linux `SystemPlatformShell` + `MockPlatformShell`.
 - `rv-render-wgpu`: WGSL viewport, compute histogram, and BT.709 YUV shaders, 50 MP tiled texture planner/LRU, and `SoftwareReferenceRenderer`.
 - `rv-app`: Pure MVU `reduce`, `SessionController`, fingerprint-validated `LruImageCache` + `PrefetchCoordinator`, `LibraryState`, and `VideoTransportState`.
@@ -96,5 +96,5 @@ Strict 9-crate Hexagonal (Ports & Adapters) + MVU + Non-Destructive Edit Stack w
 
 - Keep `rv-domain` free of UI, OS, GPU, SQLite, and codec dependencies.
 - Confine all `rune` / `rune-kit` API usage strictly inside `rune_compat.rs`, `icons.rs` and `theme.rs` in `crates/rv-ui-rune/src/`.
-- Workspace enforces `unsafe_code = "warn"`, `missing_debug_implementations = "warn"`, and `clippy::all = "warn"` with `-D warnings` in CI and test scripts.
+- Workspace enforces `unsafe_code = "warn"`, `missing_debug_implementations = "warn"`, and `clippy::all = "warn"` with `-D warnings` in the test scripts.
 - All four `.ftl` locale bundles must maintain exact key and placeholder parity.

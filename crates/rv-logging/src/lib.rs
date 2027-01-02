@@ -4,12 +4,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use thiserror::Error;
 use tracing_appender::non_blocking::WorkerGuard;
+use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::filter::EnvFilter;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::reload;
 use tracing_subscriber::Registry;
 
-pub const DEFAULT_LOG_PREFIX: &str = "rocketviewer.log";
+pub const DEFAULT_LOG_PREFIX: &str = "rocketviewer";
 pub const DEFAULT_MAX_LOG_FILES: usize = 7;
 
 type ReloadFn = Arc<dyn Fn(&str) -> Result<(), LoggingError> + Send + Sync>;
@@ -31,6 +32,8 @@ pub enum LoggingError {
         #[source]
         source: std::io::Error,
     },
+    #[error("failed to open the log file: {0}")]
+    OpenFile(#[from] tracing_appender::rolling::InitError),
     #[error("failed to reload log filter: {0}")]
     ReloadFailed(String),
 }
@@ -104,6 +107,16 @@ pub fn build_env_filter(
     })
 }
 
+/// The date in `rocketviewer.2027-01-01.log` or in the older `rocketviewer.log.2027-01-01`.
+fn log_date<'a>(name: &'a str, file_prefix: &str) -> Option<&'a str> {
+    let rest = name.strip_prefix(file_prefix)?.strip_prefix('.')?;
+    let date = rest
+        .strip_suffix(".log")
+        .or_else(|| rest.strip_prefix("log."))?;
+    (date.len() == 10 && date.bytes().all(|b| b.is_ascii_digit() || b == b'-')).then_some(date)
+}
+
+/// Keep the newest `keep_count` daily logs. Other files in the folder stay untouched.
 pub fn prune_old_logs(
     log_dir: &Path,
     file_prefix: &str,
@@ -120,12 +133,12 @@ pub fn prune_old_logs(
         if !path.is_file() {
             continue;
         }
-        if let Some(name) = path
+        if let Some(date) = path
             .file_name()
             .and_then(|n| n.to_str())
-            .filter(|n| n.starts_with(file_prefix))
+            .and_then(|n| log_date(n, file_prefix))
         {
-            matching.push((name.to_string(), path));
+            matching.push((date.to_string(), path));
         }
     }
 
@@ -170,7 +183,11 @@ pub fn init_logging(config: &LoggingConfig) -> Result<LogGuard, LoggingError> {
 
     let (filter_layer, reload_handle) = reload::Layer::new(filter);
 
-    let file_appender = tracing_appender::rolling::daily(&config.log_dir, &config.file_prefix);
+    let file_appender = RollingFileAppender::builder()
+        .rotation(Rotation::DAILY)
+        .filename_prefix(&config.file_prefix)
+        .filename_suffix("log")
+        .build(&config.log_dir)?;
     let (non_blocking, file_guard) = tracing_appender::non_blocking(file_appender);
 
     let file_layer = tracing_subscriber::fmt::layer()
@@ -254,20 +271,26 @@ mod tests {
         assert!(build_env_filter("not[valid===", None).is_err());
 
         let dir = tempdir().unwrap();
+        // Older versions put the date behind the extension.
+        let name = |day: u32| match day {
+            ..=5 => format!("rocketviewer.log.2026-12-{day:02}"),
+            _ => format!("rocketviewer.2026-12-{day:02}.log"),
+        };
         for day in 1..=10 {
-            fs::write(
-                dir.path()
-                    .join(format!("rocketviewer.log.2026-12-{day:02}")),
-                "x",
-            )
-            .unwrap();
+            fs::write(dir.path().join(name(day)), "x").unwrap();
         }
-        fs::write(dir.path().join("keep.txt"), "x").unwrap();
+        for other in ["keep.txt", "rocketviewer.notes.log"] {
+            fs::write(dir.path().join(other), "x").unwrap();
+        }
         assert_eq!(
-            prune_old_logs(dir.path(), "rocketviewer.log", 7).unwrap(),
+            prune_old_logs(dir.path(), DEFAULT_LOG_PREFIX, 7).unwrap(),
             3
         );
+        for day in 1..=10 {
+            assert_eq!(dir.path().join(name(day)).exists(), day > 3, "{day}");
+        }
         assert!(dir.path().join("keep.txt").exists());
+        assert!(dir.path().join("rocketviewer.notes.log").exists());
 
         let log_dir = dir.path().join("logs");
         let mut cfg = LoggingConfig::new(&log_dir);
@@ -275,6 +298,11 @@ mod tests {
         cfg.install_panic_hook = false;
         let guard = init_logging(&cfg).unwrap();
         assert_eq!(guard.log_dir(), log_dir.as_path());
+        let files: Vec<_> = fs::read_dir(&log_dir).unwrap().flatten().collect();
+        assert_eq!(files.len(), 1);
+        let file_name = files[0].file_name();
+        assert!(log_date(file_name.to_str().unwrap(), DEFAULT_LOG_PREFIX).is_some());
+        assert_eq!(files[0].path().extension().unwrap(), "log");
         guard.reload_level("debug").unwrap();
         assert!(guard.reload_level("bad[[directive").is_err());
 
