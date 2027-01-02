@@ -126,6 +126,37 @@ fn bookmarks_know_where_to_start_and_what_to_keep() {
 }
 
 #[test]
+#[ignore = "requires libmpv 2"]
+fn native_player_ignores_disguised_playlists() {
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    server.set_nonblocking(true).unwrap();
+    let url = format!("http://{}/a.ts", server.local_addr().unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let picture = dir.path().join("real.gif");
+    std::fs::write(
+        &picture,
+        b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;",
+    )
+    .unwrap();
+    Probe.probe(&picture).unwrap();
+    for target in [url.as_str(), picture.to_str().unwrap()] {
+        for (name, text) in [
+            ("list.mp4", format!("#EXTM3U\n#EXTINF:1,a\n{target}\n")),
+            (
+                "stream.mp4",
+                format!("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\n{target}\n#EXT-X-ENDLIST\n"),
+            ),
+            ("cuts.mkv", format!("# mpv EDL v0\n{target}\n")),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, text).unwrap();
+            assert!(Probe.probe(&path).is_err(), "{name} played {target}");
+            assert!(server.accept().is_err(), "{name} opened a connection");
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires libmpv 2 and RV_TEST_VIDEO pointing at a 20-second 320x240 fixture with audio"]
 fn native_playback() {
     let path = std::path::PathBuf::from(std::env::var_os("RV_TEST_VIDEO").unwrap());
@@ -234,7 +265,11 @@ fn native_playback() {
     let gif = dir.path().join("clip.gif");
     std::fs::copy(&path, &gif).unwrap();
     repo.set_playback_position(&gif, Some(8_000)).unwrap();
-    let media = Arc::new(registry.decode_file(&gif).unwrap());
+    let mut media = registry.decode_video_file(&gif).unwrap();
+    if let rv_domain::MediaContent::Video { metadata, .. } = &mut media {
+        metadata.format = rv_domain::ImageFormatKind::Gif;
+    }
+    let media = Arc::new(media);
     assert!(!media.is_video());
     let player = start(&media, &VideoTransportState::new(track, 50, true));
     let positions = wait(&player, after(100));
@@ -271,6 +306,12 @@ impl Client {
             (c"ytdl", c"no"),
             (c"pause", c"yes"),
             (c"keep-open", c"yes"),
+            // Files can name other files and network addresses. Play only what they contain.
+            (c"access-references", c"no"),
+            (
+                c"demuxer-lavf-o",
+                c"protocol_whitelist=file,format_whitelist=\"mov,matroska,avi,gif,mpegts,mpeg,ogg,flv,asf\"",
+            ),
             (c"vo", if probe { c"null" } else { c"libmpv" }),
         ] {
             check(unsafe { (api.set_option_string)(h, name.as_ptr(), value.as_ptr()) })?;
@@ -311,6 +352,13 @@ impl Client {
     }
     fn open(&self, path: &Path, ready: i32) -> Result<()> {
         let absolute = std::path::absolute(path).map_err(|e| e.to_string())?;
+        // Naming the demuxer keeps mpv from treating the file as a playlist.
+        let mut magic = [0; 4];
+        std::fs::File::open(&absolute)
+            .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut magic))
+            .map_err(|e| e.to_string())?;
+        let matroska = magic == [0x1A, 0x45, 0xDF, 0xA3];
+        self.set(c"demuxer", if matroska { "mkv" } else { "lavf" })?;
         let path = CString::new(absolute.to_str().ok_or("Unsupported video path")?)
             .map_err(|e| e.to_string())?;
         self.command(&[c"loadfile", &path])?;

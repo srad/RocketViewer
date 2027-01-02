@@ -603,7 +603,8 @@ impl CodecRegistry {
                 preview(image);
             }
         }
-        if detect_format(path, &bytes) != ImageFormatKind::Gif {
+        // By content, not by name: nothing but a GIF may reach the video player below.
+        if !matches!(image::guess_format(&bytes), Ok(ImageFormat::Gif)) {
             return self.decode_bytes(path, &bytes);
         }
         let decoded = if gif_exceeds_limits(&bytes) {
@@ -1393,6 +1394,9 @@ mod tests {
         let content = reg.decode_file(&large).unwrap();
         assert!(matches!(content, MediaContent::Video { .. }) && !content.is_video());
         assert_eq!(content.metadata().unwrap().format, ImageFormatKind::Gif);
+        let playlist = dir.path().join("playlist.gif");
+        fs::write(&playlist, "#EXTM3U\nhttp://127.0.0.1/a.ts\n").unwrap();
+        assert!(reg.decode_file(&playlist).is_err());
 
         reg.register_video_decoder(Arc::new(AnyFileVideoDecoder { plays: false }));
         let error = reg.decode_file(&large);

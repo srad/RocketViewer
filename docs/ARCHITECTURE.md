@@ -31,6 +31,7 @@ The desktop program plays videos with libmpv 2. A dedicated thread renders RGBA 
 
 - **Resume:** the playback thread reads the saved position before it loads a video and saves it once when playback stops. Positions within 5 seconds of the start or the end aren't kept.
 - **GIF:** animations decode into memory. A GIF over 256 MB or 10,000 frames goes to the video player instead. It keeps its GIF format, repeats and always starts at the beginning.
+- **Offline:** the player reads only real video containers and GIFs. Playlists and references to other files or network addresses are refused, whatever the file is called.
 
 ## One window
 
