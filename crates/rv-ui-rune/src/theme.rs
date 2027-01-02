@@ -11,6 +11,19 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 const MIN_CONTRAST_AA: f32 = 4.5;
+const MIN_CONTRAST_AAA: f32 = 7.0;
+
+/// Restrained, OKLab-resolved semantic icon colours verified for WCAG contrast across surfaces.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StudioIconColors {
+    pub favorite: Color,
+    pub folder: Color,
+    pub danger_rest: Color,
+    pub caution: Color,
+    pub save: Color,
+    pub scenic: Color,
+    pub moon: Color,
+}
 
 /// Strictly neutral dark matte backdrop for color-accurate photo viewing (`#161616`).
 pub fn viewport_dark() -> Color {
@@ -80,6 +93,7 @@ pub struct StudioTheme {
     pub border: Color,
     pub accent: Color,
     pub accent_text: Color,
+    pub icons: StudioIconColors,
     pub is_dark: bool,
 }
 
@@ -297,6 +311,13 @@ impl StudioTheme {
 
         let accent_text = k.c.text_accent;
         let border = k.c.border_base;
+        let icons = resolve_icon_colors(
+            &surfaces,
+            IconPaletteRequest {
+                is_dark,
+                increased_contrast: req.increased_contrast,
+            },
+        );
         k.c.icon_accent = accent_text;
         k.metrics.icon_button_look = Some(IconButtonLook {
             active_fill: Some(accent.alpha(if is_dark { 0.20 } else { 0.14 })),
@@ -316,6 +337,7 @@ impl StudioTheme {
             border,
             accent,
             accent_text,
+            icons,
             is_dark,
         }
     }
@@ -352,20 +374,85 @@ impl StudioTheme {
     /// Apply via `Button::skin_with(move |_| skin)` so `Button::pressed(true)` keeps ARIA pressed
     /// semantics without `ghost_active` overwriting `fill` with `pressed`.
     pub fn active_pill_skin(&self) -> ButtonSkin {
-        let base = ButtonSkin::for_variant(&self.kit, ButtonVariant::Ghost);
-        let fill_a = if self.is_dark { 0.18 } else { 0.14 };
-        let hover_a = if self.is_dark { 0.26 } else { 0.20 };
-        let press_a = if self.is_dark { 0.32 } else { 0.26 };
-        let ring_a = if self.is_dark { 0.46 } else { 0.38 };
-        ButtonSkin {
-            fill: self.accent.alpha(fill_a),
-            hover: self.accent.alpha(hover_a),
-            pressed: self.accent.alpha(press_a),
-            ring: Some((1.0, self.accent.alpha(ring_a))),
+        self.tinted_active_pill_skin(ActivePillAlphas {
+            tint: self.accent,
             ink: self.accent_text,
-            icon: self.accent_text,
-            icon_hover: Some(self.accent_text),
-            icon_pressed: Some(self.accent_text),
+            fill_alpha: if self.is_dark { 0.18 } else { 0.14 },
+            hover_alpha: if self.is_dark { 0.26 } else { 0.20 },
+            press_alpha: if self.is_dark { 0.32 } else { 0.26 },
+            ring_alpha: if self.is_dark { 0.46 } else { 0.38 },
+        })
+    }
+
+    /// Warm gold active pill skin for favorite toggles (`btn-fav`, `lib-fav-only`).
+    pub fn favorite_active_pill_skin(&self) -> ButtonSkin {
+        self.tinted_active_pill_skin(ActivePillAlphas {
+            tint: self.icons.favorite,
+            ink: self.icons.favorite,
+            fill_alpha: favorite_pill_alpha(self.is_dark),
+            hover_alpha: if self.is_dark { 0.28 } else { 0.19 },
+            press_alpha: if self.is_dark { 0.34 } else { 0.24 },
+            ring_alpha: 0.42,
+        })
+    }
+
+    /// Soft coral active pill skin for muted audio toggles (`vid-mute`).
+    pub fn muted_active_icon_skin(&self) -> ButtonSkin {
+        self.tinted_active_pill_skin(ActivePillAlphas {
+            tint: self.icons.danger_rest,
+            ink: self.icons.danger_rest,
+            fill_alpha: muted_pill_alpha(self.is_dark),
+            hover_alpha: if self.is_dark { 0.26 } else { 0.19 },
+            press_alpha: if self.is_dark { 0.32 } else { 0.24 },
+            ring_alpha: 0.42,
+        })
+    }
+
+    /// Ghost icon skin with a restrained semantic tint at rest and subtle lightness lift on hover.
+    pub fn tinted_icon_skin(&self, tint: Color) -> ButtonSkin {
+        let base = ButtonSkin::for_variant(&self.kit, ButtonVariant::Ghost);
+        let hover_ink = shift_oklab_lightness(tint, if self.is_dark { 0.05 } else { -0.05 });
+        ButtonSkin {
+            icon: tint,
+            icon_hover: Some(hover_ink),
+            icon_pressed: Some(hover_ink),
+            ..base
+        }
+    }
+
+    /// Neutral ghost icon skin at rest that warms to gold on hover/press (unfavorited star).
+    pub fn favorite_hover_icon_skin(&self) -> ButtonSkin {
+        let base = ButtonSkin::for_variant(&self.kit, ButtonVariant::Ghost);
+        ButtonSkin {
+            icon_hover: Some(self.icons.favorite),
+            icon_pressed: Some(self.icons.favorite),
+            ..base
+        }
+    }
+
+    /// Preserves `GhostDanger` hover/press red fills while lifting rest ink to soft studio coral.
+    pub fn danger_rest_skin(&self) -> impl FnOnce(ButtonSkin) -> ButtonSkin + 'static {
+        let rest = self.icons.danger_rest;
+        let hover = self.kit.c.danger.fg;
+        move |base| ButtonSkin {
+            icon: rest,
+            icon_hover: Some(hover),
+            icon_pressed: Some(hover),
+            ..base
+        }
+    }
+
+    fn tinted_active_pill_skin(&self, spec: ActivePillAlphas) -> ButtonSkin {
+        let base = ButtonSkin::for_variant(&self.kit, ButtonVariant::Ghost);
+        ButtonSkin {
+            fill: spec.tint.alpha(spec.fill_alpha),
+            hover: spec.tint.alpha(spec.hover_alpha),
+            pressed: spec.tint.alpha(spec.press_alpha),
+            ring: Some((1.0, spec.tint.alpha(spec.ring_alpha))),
+            ink: spec.ink,
+            icon: spec.ink,
+            icon_hover: Some(spec.ink),
+            icon_pressed: Some(spec.ink),
             ..base
         }
     }
@@ -419,6 +506,257 @@ impl StudioThemeCache {
             theme: Rc::clone(&theme),
         });
         theme
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ActivePillAlphas {
+    tint: Color,
+    ink: Color,
+    fill_alpha: f32,
+    hover_alpha: f32,
+    press_alpha: f32,
+    ring_alpha: f32,
+}
+
+#[derive(Clone, Copy)]
+struct IconPaletteRequest {
+    is_dark: bool,
+    increased_contrast: bool,
+}
+
+#[derive(Clone, Copy)]
+struct OklchIconSpec {
+    lightness: f32,
+    chroma: f32,
+    hue_deg: f32,
+    self_pill_alpha: f32,
+}
+
+fn favorite_pill_alpha(is_dark: bool) -> f32 {
+    if is_dark {
+        0.20
+    } else {
+        0.13
+    }
+}
+
+fn muted_pill_alpha(is_dark: bool) -> f32 {
+    if is_dark {
+        0.18
+    } else {
+        0.13
+    }
+}
+
+fn oklch_color(lightness: f32, chroma: f32, hue_deg: f32) -> Color {
+    let rad = hue_deg.to_radians();
+    Color::from_oklab_mapped([lightness, chroma * rad.cos(), chroma * rad.sin(), 1.0])
+}
+
+fn shift_oklab_lightness(color: Color, delta_l: f32) -> Color {
+    let [l, a, b, alpha] = color.to_oklab();
+    Color::from_oklab_mapped([(l + delta_l).clamp(0.14, 0.96), a, b, alpha])
+}
+
+fn linear_to_srgb_channel(c: f32) -> f32 {
+    let c = c.clamp(0.0, 1.0);
+    if c <= 0.003_130_8 {
+        12.92 * c
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+fn srgb_to_linear_channel(c: f32) -> f32 {
+    let c = c.clamp(0.0, 1.0);
+    if c <= 0.040_45 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn blend_srgb_over(fg: Color, alpha: f32, bg: Color) -> Color {
+    let a = alpha.clamp(0.0, 1.0);
+    let mix = |f: f32, b: f32| {
+        let fs = linear_to_srgb_channel(f);
+        let bs = linear_to_srgb_channel(b);
+        srgb_to_linear_channel(fs * a + bs * (1.0 - a))
+    };
+    Color {
+        r: mix(fg.r, bg.r),
+        g: mix(fg.g, bg.g),
+        b: mix(fg.b, bg.b),
+        a: 1.0,
+    }
+}
+
+fn resolve_icon_tone(spec: OklchIconSpec, surfaces: &[Color], req: IconPaletteRequest) -> Color {
+    let floor = if req.increased_contrast {
+        MIN_CONTRAST_AAA
+    } else {
+        MIN_CONTRAST_AA
+    };
+    let passes = |cand: Color| -> bool {
+        if worst_contrast(cand, surfaces) < floor {
+            return false;
+        }
+        if spec.self_pill_alpha > 0.0 {
+            for &surface in surfaces {
+                let pill_bg = blend_srgb_over(cand, spec.self_pill_alpha, surface);
+                if cand.contrast(pill_bg) < floor {
+                    return false;
+                }
+            }
+        }
+        true
+    };
+
+    let initial = oklch_color(spec.lightness, spec.chroma, spec.hue_deg);
+    if passes(initial) {
+        return initial;
+    }
+
+    if req.is_dark {
+        let mut lo = spec.lightness.clamp(0.0, 0.99);
+        let mut hi = 0.99_f32;
+        if !passes(oklch_color(hi, spec.chroma, spec.hue_deg)) {
+            return oklch_color(hi, spec.chroma, spec.hue_deg);
+        }
+        for _ in 0..20 {
+            let mid = 0.5 * (lo + hi);
+            if passes(oklch_color(mid, spec.chroma, spec.hue_deg)) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        oklch_color(hi, spec.chroma, spec.hue_deg)
+    } else {
+        let mut lo = 0.08_f32;
+        let mut hi = spec.lightness.clamp(0.08, 1.0);
+        if !passes(oklch_color(lo, spec.chroma, spec.hue_deg)) {
+            return oklch_color(lo, spec.chroma, spec.hue_deg);
+        }
+        for _ in 0..20 {
+            let mid = 0.5 * (lo + hi);
+            if passes(oklch_color(mid, spec.chroma, spec.hue_deg)) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        oklch_color(lo, spec.chroma, spec.hue_deg)
+    }
+}
+
+fn resolve_icon_colors(surfaces: &[Color], req: IconPaletteRequest) -> StudioIconColors {
+    let fav_pill = favorite_pill_alpha(req.is_dark);
+    let mute_pill = muted_pill_alpha(req.is_dark);
+    let pick = |dark_spec: OklchIconSpec, light_spec: OklchIconSpec| {
+        let spec = if req.is_dark { dark_spec } else { light_spec };
+        resolve_icon_tone(spec, surfaces, req)
+    };
+    StudioIconColors {
+        favorite: pick(
+            OklchIconSpec {
+                lightness: 0.83,
+                chroma: 0.145,
+                hue_deg: 82.0,
+                self_pill_alpha: fav_pill,
+            },
+            OklchIconSpec {
+                lightness: 0.48,
+                chroma: 0.130,
+                hue_deg: 72.0,
+                self_pill_alpha: fav_pill,
+            },
+        ),
+        folder: pick(
+            OklchIconSpec {
+                lightness: 0.80,
+                chroma: 0.115,
+                hue_deg: 76.0,
+                self_pill_alpha: 0.0,
+            },
+            OklchIconSpec {
+                lightness: 0.50,
+                chroma: 0.110,
+                hue_deg: 68.0,
+                self_pill_alpha: 0.0,
+            },
+        ),
+        danger_rest: pick(
+            OklchIconSpec {
+                lightness: 0.74,
+                chroma: 0.125,
+                hue_deg: 22.0,
+                self_pill_alpha: mute_pill,
+            },
+            OklchIconSpec {
+                lightness: 0.48,
+                chroma: 0.145,
+                hue_deg: 22.0,
+                self_pill_alpha: mute_pill,
+            },
+        ),
+        caution: pick(
+            OklchIconSpec {
+                lightness: 0.80,
+                chroma: 0.125,
+                hue_deg: 62.0,
+                self_pill_alpha: 0.0,
+            },
+            OklchIconSpec {
+                lightness: 0.50,
+                chroma: 0.125,
+                hue_deg: 55.0,
+                self_pill_alpha: 0.0,
+            },
+        ),
+        save: pick(
+            OklchIconSpec {
+                lightness: 0.77,
+                chroma: 0.095,
+                hue_deg: 238.0,
+                self_pill_alpha: 0.0,
+            },
+            OklchIconSpec {
+                lightness: 0.49,
+                chroma: 0.115,
+                hue_deg: 242.0,
+                self_pill_alpha: 0.0,
+            },
+        ),
+        scenic: pick(
+            OklchIconSpec {
+                lightness: 0.77,
+                chroma: 0.095,
+                hue_deg: 168.0,
+                self_pill_alpha: 0.0,
+            },
+            OklchIconSpec {
+                lightness: 0.48,
+                chroma: 0.105,
+                hue_deg: 168.0,
+                self_pill_alpha: 0.0,
+            },
+        ),
+        moon: pick(
+            OklchIconSpec {
+                lightness: 0.76,
+                chroma: 0.105,
+                hue_deg: 272.0,
+                self_pill_alpha: 0.0,
+            },
+            OklchIconSpec {
+                lightness: 0.48,
+                chroma: 0.125,
+                hue_deg: 272.0,
+                self_pill_alpha: 0.0,
+            },
+        ),
     }
 }
 
@@ -547,6 +885,42 @@ mod tests {
                         "accent surface contrast too low for {name} (dark={is_dark}): {}",
                         worst_contrast(t.accent, &surfaces)
                     );
+
+                    let icon_floor = if increased_contrast {
+                        MIN_CONTRAST_AAA
+                    } else {
+                        MIN_CONTRAST_AA
+                    };
+                    let roles = [
+                        ("favorite", t.icons.favorite, favorite_pill_alpha(is_dark)),
+                        ("folder", t.icons.folder, 0.0),
+                        (
+                            "danger_rest",
+                            t.icons.danger_rest,
+                            muted_pill_alpha(is_dark),
+                        ),
+                        ("caution", t.icons.caution, 0.0),
+                        ("save", t.icons.save, 0.0),
+                        ("scenic", t.icons.scenic, 0.0),
+                        ("moon", t.icons.moon, 0.0),
+                    ];
+                    for (role, color, pill_alpha) in roles {
+                        assert!(
+                            worst_contrast(color, &surfaces) >= icon_floor - 0.01,
+                            "icon role {role} surface contrast too low for {name} (dark={is_dark}, hc={increased_contrast}): {}",
+                            worst_contrast(color, &surfaces)
+                        );
+                        if pill_alpha > 0.0 {
+                            for surface in surfaces {
+                                let pill_bg = blend_srgb_over(color, pill_alpha, surface);
+                                assert!(
+                                    color.contrast(pill_bg) >= icon_floor - 0.01,
+                                    "icon role {role} active-pill contrast too low for {name} (dark={is_dark}, hc={increased_contrast}): {}",
+                                    color.contrast(pill_bg)
+                                );
+                            }
+                        }
+                    }
                 }
             }
         }

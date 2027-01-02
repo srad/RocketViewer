@@ -1372,6 +1372,17 @@ pub mod native {
         el().w(24.0).h(1.0).my(4.0).fill(t.border)
     }
 
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum IconTone {
+        Save,
+        Favorite,
+        Folder,
+        Scenic,
+        Caution,
+        Danger,
+        MutedToggle,
+    }
+
     struct ToolIconSpec {
         key: &'static str,
         glyph: &'static Icon,
@@ -1384,7 +1395,7 @@ pub mod native {
         cmd: AppCommand,
     }
 
-    fn tool_icon_btn(k: &Kit, spec: ToolIconSpec) -> El {
+    fn build_tool_icon_btn(spec: ToolIconSpec) -> (&'static str, IconButton) {
         let cmd = spec.cmd;
         let mut btn = IconButton::new(spec.glyph)
             .control_size(spec.size)
@@ -1400,7 +1411,53 @@ pub mod native {
         if let Some(sc) = spec.shortcut {
             btn = btn.shortcut(sc);
         }
-        btn.build(k).key(spec.key).keyboard_focus_only()
+        (spec.key, btn)
+    }
+
+    fn tool_icon_btn(k: &Kit, spec: ToolIconSpec) -> El {
+        let (key, btn) = build_tool_icon_btn(spec);
+        btn.build(k).key(key).keyboard_focus_only()
+    }
+
+    fn tinted_tool_icon_btn(t: &StudioTheme, tone: IconTone, spec: ToolIconSpec) -> El {
+        let active = spec.active;
+        let disabled = spec.disabled;
+        let (key, mut btn) = build_tool_icon_btn(spec);
+        if !disabled {
+            btn = match tone {
+                IconTone::Save => {
+                    let skin = t.tinted_icon_skin(t.icons.save);
+                    btn.skin_with(move |_| skin)
+                }
+                IconTone::Folder => {
+                    let skin = t.tinted_icon_skin(t.icons.folder);
+                    btn.skin_with(move |_| skin)
+                }
+                IconTone::Scenic => {
+                    let skin = t.tinted_icon_skin(t.icons.scenic);
+                    btn.skin_with(move |_| skin)
+                }
+                IconTone::Caution => {
+                    let skin = t.tinted_icon_skin(t.icons.caution);
+                    btn.skin_with(move |_| skin)
+                }
+                IconTone::Favorite => {
+                    let skin = if active {
+                        t.favorite_active_pill_skin()
+                    } else {
+                        t.favorite_hover_icon_skin()
+                    };
+                    btn.skin_with(move |_| skin)
+                }
+                IconTone::Danger => btn.skin_with(t.danger_rest_skin()),
+                IconTone::MutedToggle if active => {
+                    let skin = t.muted_active_icon_skin();
+                    btn.skin_with(move |_| skin)
+                }
+                IconTone::MutedToggle => btn,
+            };
+        }
+        btn.build(&t.kit).key(key).keyboard_focus_only()
     }
 
     struct PillButtonSpec {
@@ -1780,8 +1837,9 @@ pub mod native {
             .key("rv-toolbar-center")
             .items_center()
             .gap(2.0)
-            .child(tool_icon_btn(
-                k,
+            .child(tinted_tool_icon_btn(
+                t,
+                IconTone::Save,
                 ToolIconSpec {
                     key: "btn-save-as",
                     glyph: &icons::SAVE,
@@ -1823,8 +1881,9 @@ pub mod native {
                 },
             ))
             .child(toolbar_divider(t))
-            .child(tool_icon_btn(
-                k,
+            .child(tinted_tool_icon_btn(
+                t,
+                IconTone::Favorite,
                 ToolIconSpec {
                     key: "btn-fav",
                     glyph: fav_icon,
@@ -1837,8 +1896,9 @@ pub mod native {
                     cmd: AppCommand::ToggleFavorite,
                 },
             ))
-            .child(tool_icon_btn(
-                k,
+            .child(tinted_tool_icon_btn(
+                t,
+                IconTone::Folder,
                 ToolIconSpec {
                     key: "btn-reveal",
                     glyph: &icons::FOLDER_OPEN,
@@ -1865,8 +1925,9 @@ pub mod native {
                     cmd: AppCommand::OpenWith,
                 },
             ))
-            .child(tool_icon_btn(
-                k,
+            .child(tinted_tool_icon_btn(
+                t,
+                IconTone::Scenic,
                 ToolIconSpec {
                     key: "btn-wall",
                     glyph: &icons::WALLPAPER,
@@ -1893,8 +1954,9 @@ pub mod native {
                     cmd: AppCommand::SetLockScreen,
                 },
             ))
-            .child(tool_icon_btn(
-                k,
+            .child(tinted_tool_icon_btn(
+                t,
+                IconTone::Danger,
                 ToolIconSpec {
                     key: "btn-delete",
                     glyph: &icons::TRASH,
@@ -2173,8 +2235,9 @@ pub mod native {
                     cmd: AppCommand::Redo,
                 },
             ))
-            .child(tool_icon_btn(
-                k,
+            .child(tinted_tool_icon_btn(
+                t,
+                IconTone::Caution,
                 ToolIconSpec {
                     key: "btn-reset",
                     glyph: &icons::RESET,
@@ -2221,15 +2284,15 @@ pub mod native {
             .child(card)
     }
 
-    fn settings_row(
-        k: &Kit,
-        leading_icon: Option<&'static Icon>,
-        label: String,
-        control: El,
-    ) -> El {
+    struct LeadingIcon {
+        glyph: &'static Icon,
+        color: Color,
+    }
+
+    fn settings_row(k: &Kit, leading_icon: Option<LeadingIcon>, label: String, control: El) -> El {
         let mut label_cluster = row().items_center().gap(9.0).min_w(0.0).shrink();
-        if let Some(glyph) = leading_icon {
-            label_cluster = label_cluster.child(icon(glyph, 20.0).color(k.c.icon_muted));
+        if let Some(lead) = leading_icon {
+            label_cluster = label_cluster.child(icon(lead.glyph, 20.0).color(lead.color));
         }
         label_cluster = label_cluster.child(text(label).font(k.ty.ui).color(k.c.text_base));
 
@@ -2268,7 +2331,7 @@ pub mod native {
 
     fn settings_described_row(
         k: &Kit,
-        leading_icon: Option<&'static Icon>,
+        leading_icon: Option<LeadingIcon>,
         label: String,
         description: String,
         control: El,
@@ -2280,8 +2343,8 @@ pub mod native {
             .child(text(label).font(k.ty.ui).color(k.c.text_base))
             .child(text(description).font(k.ty.small).color(k.c.text_muted));
         let mut left = row().items_center().gap(10.0).min_w(0.0).grow(1.0);
-        if let Some(glyph) = leading_icon {
-            left = left.child(icon(glyph, 20.0).color(k.c.icon_muted));
+        if let Some(lead) = leading_icon {
+            left = left.child(icon(lead.glyph, 20.0).color(lead.color));
         }
         left = left.child(label_col);
 
@@ -2364,11 +2427,22 @@ pub mod native {
             loc.translate("theme-light", &[]),
             loc.translate("theme-dark", &[]),
         ];
+        let theme_icon_px = k.text_size(14.0);
+        let sun_color = if theme_idx == 1 {
+            t.icons.favorite
+        } else {
+            t.icons.favorite.alpha(0.78)
+        };
+        let moon_color = if theme_idx == 2 {
+            t.icons.moon
+        } else {
+            t.icons.moon.alpha(0.78)
+        };
         let theme_control = SegmentedControl::new(&theme_labels, Some(theme_idx))
             .key("settings-theme")
             .icon(0, &icons::MONITOR)
-            .icon(1, &icons::SUN)
-            .icon(2, &icons::MOON)
+            .icon_el(1, icon(&icons::SUN, theme_icon_px).color(sun_color))
+            .icon_el(2, icon(&icons::MOON, theme_icon_px).color(moon_color))
             .fit()
             .on_pick(|s: &mut RuneShellState, idx: usize, tx: &mut Tx| {
                 let mode = match idx {
@@ -2458,7 +2532,10 @@ pub mod native {
         let mut associations_card_body = col().w_full().child(
             settings_described_row(
                 k,
-                Some(&icons::IMAGE),
+                Some(LeadingIcon {
+                    glyph: &icons::IMAGE,
+                    color: t.icons.scenic,
+                }),
                 loc.translate(
                     key("settings-default-image-viewer", "settings-media-files"),
                     &[],
@@ -2544,13 +2621,19 @@ pub mod native {
                     settings_row(k, None, loc.translate("settings-theme", &[]), theme_control),
                     settings_row(
                         k,
-                        Some(&icons::CHECKERBOARD),
+                        Some(LeadingIcon {
+                            glyph: &icons::CHECKERBOARD,
+                            color: k.c.icon_muted,
+                        }),
                         loc.translate("settings-backdrop", &[]),
                         backdrop_control,
                     ),
                     settings_row(
                         k,
-                        Some(&icons::GLOBE),
+                        Some(LeadingIcon {
+                            glyph: &icons::GLOBE,
+                            color: t.icons.save,
+                        }),
                         loc.translate("settings-language", &[]),
                         locale_control,
                     ),
@@ -3723,8 +3806,9 @@ pub mod native {
                     cmd: AppCommand::VideoSetSpeed(next_speed),
                 },
             ))
-            .child(tool_icon_btn(
-                k,
+            .child(tinted_tool_icon_btn(
+                t,
+                IconTone::MutedToggle,
                 ToolIconSpec {
                     key: "vid-mute",
                     glyph: mute_icon,
@@ -3793,12 +3877,13 @@ pub mod native {
     }
 
     fn folder_row(
-        k: &Kit,
+        t: &StudioTheme,
         key: String,
         glyph: &'static Icon,
         label: String,
         target: PathBuf,
     ) -> El {
+        let k = &t.kit;
         row()
             .key(key)
             .w_full()
@@ -3817,7 +3902,7 @@ pub mod native {
             .on_press(move |s: &mut RuneShellState, tx: &mut Tx| {
                 s.dispatch_cmd(AppCommand::LibraryOpenFolder(target.clone()), tx);
             })
-            .child(icon(glyph, 20.0).color(k.c.icon_muted))
+            .child(icon(glyph, 20.0).color(t.icons.folder))
             .child(
                 text(label)
                     .font(k.ty.ui)
@@ -3845,7 +3930,7 @@ pub mod native {
             .map(std::path::Path::to_path_buf)
         {
             folder_items = folder_items.child(folder_row(
-                k,
+                t,
                 "lib-parent".into(),
                 &icons::FOLDER_UP,
                 loc.translate("library-parent-folder", &[]),
@@ -3855,7 +3940,7 @@ pub mod native {
 
         for (idx, folder) in lib.subfolders.iter().enumerate() {
             folder_items = folder_items.child(folder_row(
-                k,
+                t,
                 format!("lib-sub-{idx}"),
                 &icons::FOLDER,
                 folder.name.clone(),
@@ -3916,8 +4001,11 @@ pub mod native {
                 s.dispatch_cmd(AppCommand::LibraryToggleFavoritesOnly, tx);
             });
         if lib.favorites_only {
-            let skin = t.active_pill_skin();
+            let skin = t.favorite_active_pill_skin();
             fav_filter_btn = fav_filter_btn.pressed(true).skin_with(move |_| skin);
+        } else {
+            let skin = t.favorite_hover_icon_skin();
+            fav_filter_btn = fav_filter_btn.skin_with(move |_| skin);
         }
 
         let item_count = loc.translate(
@@ -4062,7 +4150,7 @@ pub mod native {
                             );
                         if entry.is_favorite {
                             meta_row = meta_row
-                                .child(icon(&icons::STAR_FILLED, 15.0).color(k.c.warning.icon));
+                                .child(icon(&icons::STAR_FILLED, 15.0).color(t.icons.favorite));
                         }
                         let card = col()
                             .key(format!("lib-card-{idx}"))
@@ -5144,6 +5232,104 @@ pub mod native {
                 rt.frame(0.1);
                 assert!(rt.presented("rv-toolbar").is_some());
             }
+        }
+
+        #[test]
+        fn studio_icons_rasterize_cleanly_in_rune_including_multicolor_brand_mark() {
+            let dir = tempdir().unwrap();
+            let codecs = Arc::new(CodecRegistry::with_defaults());
+            let photo = dir.path().join("sample.png");
+            write_png(&codecs, &photo, 64, 48, [80, 120, 180, 255]);
+            let mut rt = open_window(AppConfig::default(), codecs, &photo);
+
+            // Verify ColorAndCurrent BRAND_MARK paints currentColor hull + cyan porthole + warm flame.
+            let brand = rt
+                .capture_el_pixels(
+                    icon(&icons::BRAND_MARK, 48.0).color(Color::WHITE),
+                    (48.0, 48.0),
+                    1.0,
+                )
+                .expect("BRAND_MARK should rasterize via rune-svg");
+            let (_, _, rgba) = brand.to_rgba().expect("BRAND_MARK RGBA pixels");
+            let mut has_cyan = false;
+            let mut has_flame = false;
+            let mut has_hull = false;
+            for px in rgba.as_chunks::<4>().0 {
+                if px[3] < 200 {
+                    continue;
+                }
+                if px[2] > 190 && px[1] > 140 && px[0] < 110 {
+                    has_cyan = true;
+                }
+                if px[0] > 190 && px[2] < 70 {
+                    has_flame = true;
+                }
+                if px[0] > 210 && px[1] > 210 && px[2] > 210 {
+                    has_hull = true;
+                }
+            }
+            assert!(
+                has_cyan && has_flame && has_hull,
+                "BRAND_MARK should paint cyan porthole ({has_cyan}), warm flame ({has_flame}), and currentColor hull ({has_hull})"
+            );
+
+            // Verify every updated monochrome icon rasterizes non-empty pixels in Rune.
+            let updated: [&Icon; 15] = [
+                &icons::SETTINGS,
+                &icons::RESET,
+                &icons::LOCK_SCREEN,
+                &icons::WALLPAPER,
+                &icons::CLIPBOARD,
+                &icons::RESIZE,
+                &icons::FLIP_H,
+                &icons::FLIP_V,
+                &icons::ROTATE_CCW,
+                &icons::ROTATE_CW,
+                &icons::SAVE,
+                &icons::FOLDER_OPEN,
+                &icons::CHECKERBOARD,
+                &icons::SIDEBAR,
+                &icons::SUN,
+            ];
+            for glyph in updated {
+                let px = rt
+                    .capture_el_pixels(icon(glyph, 24.0).color(Color::WHITE), (24.0, 24.0), 1.0)
+                    .unwrap_or_else(|e| panic!("icon {} failed to rasterize: {e}", glyph.name));
+                let (_, _, bytes) = px.to_rgba().expect("icon RGBA pixels");
+                let lit = bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .filter(|p| p[3] > 32)
+                    .count();
+                assert!(
+                    lit > 16,
+                    "icon {} rendered too few lit pixels ({lit})",
+                    glyph.name
+                );
+            }
+
+            // Verify semantic tinted toolbar/rail states (favorite gold, enabled reset, settings dialog)
+            // render end-to-end in both Dark and Light themes.
+            rt.click("btn-fav");
+            rt.click("btn-rot-r");
+            rt.frame(0.1);
+            assert!(rt.state.controller.state.is_favorite);
+            assert!(rt.state.controller.state.edit_stack.is_dirty());
+            let dark_snap = rt
+                .capture_subtree_pixels("rv-root")
+                .expect("dark root capture should succeed");
+            assert!(dark_snap.size().0 > 0 && dark_snap.size().1 > 0);
+
+            rt.state
+                .controller
+                .dispatch(AppCommand::SetTheme(ThemeMode::Light));
+            rt.click("btn-settings");
+            rt.frame(0.15);
+            let light_snap = rt
+                .capture_subtree_pixels("rv-root")
+                .expect("light root capture should succeed");
+            assert!(light_snap.size().0 > 0 && light_snap.size().1 > 0);
         }
     }
 }
